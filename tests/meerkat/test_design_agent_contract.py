@@ -17,14 +17,12 @@ from fastapi.testclient import TestClient
 from agentscope.message import AssistantMsg
 from agentscope.types import ReplyFinishedReason
 from meerkat import MeerkatConfig, create_meerkat_app
-from meerkat.surfaces.design_agent_compat.metadata import (
-    PROGRESS_KEY,
-    USAGE_KEY,
-)
 
 ALICE = {"Authorization": "Bearer alice-token"}
 BOB = {"Authorization": "Bearer bob-token"}
 MANAGEMENT = {"Authorization": "Bearer management-token"}
+USAGE_URN = "urn:design-agent:a2a:usage:v1"
+PROGRESS_URN = "urn:design-agent:a2a:progress:v1"
 
 # Test names state the contract being checked.
 # pylint: disable=missing-function-docstring
@@ -143,9 +141,20 @@ def test_a2a_streaming_carries_usage_and_progress_metadata(
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
-    assert USAGE_KEY in metadata
-    assert PROGRESS_KEY in metadata
-    assert metadata[PROGRESS_KEY]["stepId"] == "a2a"
+    assert metadata[USAGE_URN] == {
+        "estimatedUsd": 0.0,
+        "estimatedCny": 0.0,
+        "cnyPerUsd": 6.0,
+        "modelCalls": 0,
+        "unpricedCalls": 0,
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+    }
+    assert metadata[PROGRESS_URN]["stepId"] == "a2a"
+    assert metadata[PROGRESS_URN]["tool"] == "a2a"
+    assert metadata[PROGRESS_URN]["state"] == "running"
 
 
 class _Storage:
@@ -324,7 +333,10 @@ def test_skill_zips_enforce_size_and_file_count_limits(
             files={"file": ("skill.zip", handle, "application/zip")},
             headers=MANAGEMENT,
         )
-    too_many_files = {f"file-{number}.txt": b"x" for number in range(513)}
+    too_many_files = {
+        **{f"file-{number}.txt": b"x" for number in range(512)},
+        "SKILL.md": _skill_md("contract-skill"),
+    }
     too_many = client.put(
         "/api/customizations/skills/contract-skill",
         files={"file": _skill_zip(too_many_files)},
