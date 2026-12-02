@@ -63,6 +63,16 @@ def test_invalid_caller_token_returns_401():
     assert "wrong-token" not in response.text
 
 
+def test_non_ascii_caller_token_returns_401():
+    response = _client().get(
+        "/caller",
+        headers={b"Authorization": b"Bearer \xff"},
+    )
+
+    assert response.status_code == 401
+    assert "ÿ" not in response.text
+
+
 def test_valid_caller_token_returns_caller():
     response = _client().get(
         "/caller",
@@ -71,6 +81,23 @@ def test_valid_caller_token_returns_caller():
 
     assert response.status_code == 200
     assert response.json() == {"caller": "alice"}
+
+
+def test_missing_management_token_returns_401():
+    response = _client().get("/management")
+
+    assert response.status_code == 401
+    assert "management-token" not in response.text
+
+
+def test_invalid_management_token_returns_401():
+    response = _client().get(
+        "/management",
+        headers={"Authorization": "Bearer wrong-management-token"},
+    )
+
+    assert response.status_code == 401
+    assert "wrong-management-token" not in response.text
 
 
 def test_management_token_is_separate_from_caller_token():

@@ -37,6 +37,14 @@ def _token(authorization: str | None) -> str | None:
     return token if scheme.lower() == "bearer" and token else None
 
 
+def _matches(token: str, expected_token: str) -> bool:
+    return (
+        token.isascii()
+        and expected_token.isascii()
+        and compare_digest(token, expected_token)
+    )
+
+
 def verify_caller_token(
     authorization: str | None = Header(default=None),
 ) -> str:
@@ -47,7 +55,7 @@ def verify_caller_token(
         raise HTTPException(status_code=401)
 
     for caller, expected_token in config.caller_tokens.items():
-        if compare_digest(token, expected_token):
+        if _matches(token, expected_token):
             return caller
     raise HTTPException(status_code=401)
 
@@ -62,6 +70,6 @@ def verify_management_token(
         config is None
         or token is None
         or config.management_token is None
-        or not compare_digest(token, config.management_token)
+        or not _matches(token, config.management_token)
     ):
         raise HTTPException(status_code=401)
