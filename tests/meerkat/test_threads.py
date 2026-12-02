@@ -1,0 +1,250 @@
+"""Design-agent compatible HTTP thread API contract."""
+
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from agentscope.message import AssistantMsg
+from agentscope.types import ReplyFinishedReason
+from meerkat import MeerkatConfig, create_meerkat_app
+
+ALICE = {"Authorization": "Bearer caller-token"}
+BOB = {"Authorization": "Bearer bob-token"}
+
+
+def _config(tmp_path: Path) -> MeerkatConfig:
+    return MeerkatConfig(
+        a2a_name="meerkat",
+        a2a_version="0.0.1",
+        a2a_url="http://127.0.0.1:8000",
+        caller_tokens={"alice": "caller-token", "bob": "bob-token"},
+        management_token=None,
+        nacos_url=None,
+        nacos_namespace="",
+        nacos_username=None,
+        nacos_password=None,
+        price_table_path=tmp_path / "prices.toml",
+        cny_per_usd=6.0,
+    )
+
+
+class _Storage:
+    def __init__(self) -> None:
+        self.agents = {"alice": [SimpleNamespace(id="agent-1")]}
+        self.sessions = {}
+        self.messages = {}
+
+    async def list_agents(self, owner: str) -> list:
+        return self.agents.get(owner, [])
+
+    async def upsert_session(
+        self,
+        user_id: str,
+        agent_id: str,
+        config: object,
+        state: object | None = None,
+        session_id: str | None = None,
+    ) -> object:
+        session_id = session_id or uuid4().hex
+        key = (user_id, agent_id, session_id)
+        if key not in self.sessions:
+            self.sessions[key] = SimpleNamespace(
+                id=session_id,
+                agent_id=agent_id,
+                config=config,
+                state=SimpleNamespace(context=[], reply_id=""),
+            )
+        return self.sessions[key]
+
+    async def get_session(
+        self,
+        owner: str,
+        agent_id: str,
+        session_id: str,
+    ) -> object | None:
+        return self.sessions.get((owner, agent_id, session_id))
+
+    async def upsert_message(self, owner: str, session_id: str, msg: object):
+        self.messages[(owner, session_id, msg.id)] = msg
+
+    async def get_message(
+        self,
+        owner: str,
+        session_id: str,
+        message_id: str,
+    ) -> object | None:
+        return self.messages.get((owner, session_id, message_id))
+
+
+class _ChatService:
+    def __init__(self, storage: _Storage, config: MeerkatConfig) -> None:
+        self.storage = storage
+        self.config = config
+        self.calls = []
+
+    async def run(
+        self,
+        user_id: str,
+        session_id: str,
+        agent_id: str,
+        input_msg: object,
+    ) -> None:
+        self.calls.append((user_id, session_id, agent_id, input_msg))
+        reply = AssistantMsg(
+            name="agent",
+            content="real reply",
+            finished_reason=ReplyFinishedReason.COMPLETED,
+        )
+        session = self.storage.sessions[(user_id, agent_id, session_id)]
+        session.state.context.append(reply)
+        session.state.reply_id = reply.id
+        await self.storage.upsert_message(user_id, session_id, reply)
+
+        files = (
+            self.config.price_table_path.parent
+            / "meerkat-threads"
+            / user_id
+            / "thread-1"
+            / "workspace"
+            / "files"
+        )
+        files.mkdir(parents=True, exist_ok=True)
+        (files / "card.txt").write_bytes(b"card")
+
+
+class _SessionService:
+    async def get_session_status(self, *_args: object) -> str:
+        return "idle"
+
+
+def _client(tmp_path: Path) -> tuple[TestClient, _Storage, _ChatService]:
+    storage = _Storage()
+    chat = _ChatService(storage, _config(tmp_path))
+    app = FastAPI()
+    app.state.storage = storage
+    app.state.chat_service = chat
+    app.state.session_service = _SessionService()
+    return (
+        TestClient(create_meerkat_app(app, _config(tmp_path))),
+        storage,
+        chat,
+    )
+
+
+def test_post_message_creates_thread_and_returns_design_agent_shape(
+    tmp_path: Path,
+):
+    client, storage, chat = _client(tmp_path)
+
+    response = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "reply": "real reply",
+        "files": ["card.txt"],
+        "working": False,
+    }
+    assert chat.calls
+    owner, session_id, agent_id, message = chat.calls[0]
+    assert owner == "alice"
+    assert agent_id == "agent-1"
+    assert message.role == "user"
+    assert message.get_text_content() == "hello"
+    assert (owner, agent_id, session_id) in storage.sessions
+
+
+def test_get_updates_returns_cursor(tmp_path: Path):
+    client, _, _ = _client(tmp_path)
+    client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+
+    first = client.get("/threads/thread-1/updates", headers=ALICE)
+    second = client.get(
+        "/threads/thread-1/updates?after=1",
+        headers=ALICE,
+    )
+
+    assert first.status_code == 200
+    assert first.json() == {"updates": ["real reply"], "cursor": 1}
+    assert second.status_code == 200
+    assert second.json() == {"updates": [], "cursor": 1}
+
+
+def test_attachments_are_limited_to_10_files_and_200_mib(tmp_path: Path):
+    client, _, _ = _client(tmp_path)
+    eleven = [
+        ("files", (f"file-{number}:draft.txt", b"x", "text/plain"))
+        for number in range(11)
+    ]
+
+    too_many = client.post(
+        "/threads/thread-1/attachments",
+        files=eleven,
+        headers=ALICE,
+    )
+    accepted = client.post(
+        "/threads/thread-1/attachments",
+        files=eleven[:10],
+        headers=ALICE,
+    )
+    oversized = tmp_path / "oversized.bin"
+    oversized.touch()
+    with oversized.open("r+b") as handle:
+        handle.truncate(200 * 1024 * 1024 + 1)
+    handle = oversized.open("rb")
+    too_large = client.post(
+        "/threads/thread-1/attachments",
+        files={"files": ("oversized.bin", handle)},
+        headers=ALICE,
+    )
+    handle.close()
+
+    assert too_many.status_code == 413
+    assert accepted.status_code == 200
+    assert accepted.json() == {
+        "paths": [
+            f"/workspace/attachments/file-{number}:draft.txt"
+            for number in range(10)
+        ]
+    }
+    assert too_large.status_code == 413
+    assert not (
+        tmp_path
+        / "meerkat-threads"
+        / "alice"
+        / "thread-1"
+        / "workspace"
+        / "attachments"
+        / "oversized.bin"
+    ).exists()
+
+
+def test_file_download_is_owner_scoped(tmp_path: Path):
+    client, _, _ = _client(tmp_path)
+    client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+
+    owned = client.get("/threads/thread-1/files/card.txt", headers=ALICE)
+    other = client.get("/threads/thread-1/files/card.txt", headers=BOB)
+    traversal = client.get(
+        "/threads/thread-1/files/..%2F..%2Fsecret.txt",
+        headers=ALICE,
+    )
+
+    assert owned.status_code == 200
+    assert owned.content == b"card"
+    assert other.status_code == 404
+    assert traversal.status_code == 404
