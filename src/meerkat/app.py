@@ -20,4 +20,7 @@ def create_meerkat_app(agent_app: FastAPI, config: MeerkatConfig) -> FastAPI:
     install_threads(agent_app, config)
     install_a2a(agent_app, config)
     install_customizations(agent_app, config)
+    from meerkat.surfaces.design_agent_compat.nacos import install_nacos
+
+    install_nacos(agent_app, config)
     return agent_app
