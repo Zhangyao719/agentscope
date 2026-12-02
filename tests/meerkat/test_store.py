@@ -24,6 +24,11 @@ def test_thread_owner_is_isolated(tmp_path):
     assert bob.session_id == "bob-session"
     assert carol is None
 
+    reloaded = MeerkatStore(tmp_path / "meerkat.sqlite")
+
+    assert asyncio.run(reloaded.get_thread("shared-thread", "alice")) == alice
+    assert asyncio.run(reloaded.get_thread("shared-thread", "bob")) == bob
+
 
 def test_same_thread_is_serial(tmp_path):
     store = MeerkatStore(tmp_path / "meerkat.sqlite")
