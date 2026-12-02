@@ -7,6 +7,9 @@
 - A2A usage 从真实 `MODEL_CALL_START` / `MODEL_CALL_END` 事件计算。
 - A2A progress 复用 AgentScope tool call 事件。
 - customizations 在实例目录中持久化 prompt、MCP TOML、model 配置和 skill ZIP。
+- prompt 在每次 chat run 前写回 AgentScope agent 的 `system_prompt`。
+- model/credential id 在每次 chat run 前写回 session 的 `chat_model_config`。
+- 同 thread 使用 Windows `msvcrt` / Unix `fcntl` advisory file lock，HTTP 和 A2A 共用。
 - model `api_key` 存入 AgentScope credential storage；实例配置只保存 credential id。
 - 附件重名返回 409，避免静默覆盖。
 - 超长 thread id 的磁盘目录使用短 hash，避免 legacy Windows 路径限制。
@@ -15,16 +18,19 @@
 
 - `/api/customizations` 启动时加载实例目录中的持久化配置。
 - 坏价格表条目按未定价调用处理，不再抛出异常。
+- 非有限数字和布尔价格条目也按未定价调用处理。
+- model customization 的 credential、状态和文件写入在同一个串行边界内执行。
 
 ## Fixed
 
 - A2A 不再把用户输入直接 echo 为回复。
 - customization 不再因进程重启丢失。
 - model `api_key` 不再被静默丢弃，也不会出现在响应或实例配置文件中。
+- A2A task store 不再把 thread id 误映射为 session id。
 
 ## Known Issues
 
-- Meerkat 外层同 thread 锁是进程内 `asyncio.Lock`；多进程部署前必须换成共享锁。AgentScope `ChatService` 内部仍有 message bus session 锁。
 - A2A tool progress 在 run 完成后汇总，不是实时流式进度。
 - live Nacos 3.3 互操作尚未验证；现有测试覆盖注册、心跳、注销和错误路径。
 - model customization 当前以 OpenAI-compatible credential 保存密钥；非 OpenAI-compatible provider 需要后续映射。
+- MCP TOML 和 skill ZIP 已持久化，但尚未挂载到 AgentScope workspace 运行时。

@@ -354,22 +354,26 @@ prompt、MCP TOML、model 配置和 skill ZIP 保存在
 
 - 新 app 实例启动时读取实例目录并重建 `/api/customizations` 状态。
 - `api_key` 不进入 HTTP 响应、`app.state` 或 model 配置文件。
+- prompt/model 在每次 chat run 前写回 AgentScope agent/session 配置。
+- MCP/skill 文件仅持久化与展示，运行时挂载留待后续版本。
 
 ---
 
-## ADR-013：R1 锁边界为单进程部署
+## ADR-013：同 thread 使用跨进程文件锁
 
 ### 决策
 
-Meerkat 外层同 thread 锁使用进程内 `asyncio.Lock`，R1 只承诺单进程部署。
-AgentScope `ChatService` 内部已有 message bus session 锁。
+Meerkat 为每个 `(thread_id, owner)` 在实例目录下创建一个 advisory lock
+文件。Windows 使用 `msvcrt.locking`，Unix 使用 `fcntl.flock`，阻塞获取在
+`asyncio.to_thread` 中执行。HTTP thread API 与 A2A executor 共用该锁。
 
 ### 原因
 
-- 引入 SQLite 或其它共享锁会扩大本轮实现面。
-- 现有 `ChatService` 已在 session 执行层提供跨进程串行能力。
+- 标准库已提供跨平台 OS advisory lock。
+- 锁文件随实例目录共享，可支持多个 app 进程服务同一实例。
+- 不需要新增依赖或新的锁服务。
 
 ### 后果
 
-- 多进程部署前必须把 Meerkat 外层锁换成 message bus 共享锁或等价机制。
-- 该限制保留在 CHANGELOG 中。
+- 锁文件由操作系统在进程退出或崩溃时释放。
+- AgentScope `ChatService` 内部的 message bus session 锁继续保留。

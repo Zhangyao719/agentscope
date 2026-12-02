@@ -1,12 +1,15 @@
 """Design-agent compatible HTTP thread API contract."""
 
 from pathlib import Path
+import asyncio
 from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
+from agentscope.app.storage import AgentData, AgentRecord
 from agentscope.message import AssistantMsg
 from agentscope.types import ReplyFinishedReason
 from meerkat import MeerkatConfig, create_meerkat_app
@@ -33,12 +36,18 @@ def _config(tmp_path: Path) -> MeerkatConfig:
 
 class _Storage:
     def __init__(self) -> None:
+        agent = AgentRecord(
+            user_id="alice",
+            id="agent-1",
+            data=AgentData(id="agent-1", name="Agent"),
+        )
         self.agents = {
-            "alice": [SimpleNamespace(id="agent-1")],
-            "bob": [SimpleNamespace(id="agent-1")],
+            "alice": [agent],
+            "bob": [agent.model_copy(update={"user_id": "bob"})],
         }
         self.sessions = {}
         self.messages = {}
+        self.credentials = {}
 
     async def list_agents(self, owner: str) -> list:
         return self.agents.get(owner, [])
@@ -60,7 +69,21 @@ class _Storage:
                 config=config,
                 state=SimpleNamespace(context=[], reply_id=""),
             )
+        else:
+            self.sessions[key].config = config
+            if state is not None:
+                self.sessions[key].state = state
         return self.sessions[key]
+
+    async def upsert_agent(self, user_id: str, agent_record: AgentRecord):
+        self.agents[user_id] = [agent_record]
+        return agent_record.id
+
+    async def upsert_credential(self, user_id: str, credential_data):
+        self.credentials[(user_id, credential_data.id)] = (
+            credential_data.model_dump(mode="json")
+        )
+        return credential_data.id
 
     async def get_session(
         self,
@@ -118,20 +141,53 @@ class _ChatService:
         (files / "card%2Etxt").write_bytes(b"card")
 
 
+class _BlockingChatService(_ChatService):
+    def __init__(self, storage: _Storage, config: MeerkatConfig) -> None:
+        super().__init__(storage, config)
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def run(
+        self,
+        user_id: str,
+        session_id: str,
+        agent_id: str,
+        input_msg: object,
+    ) -> None:
+        self.calls.append((user_id, session_id, agent_id, input_msg))
+        self.started.set()
+        await self.release.wait()
+        self.calls.pop()
+        await super().run(user_id, session_id, agent_id, input_msg)
+
+
 class _SessionService:
     async def get_session_status(self, *_args: object) -> str:
         return "idle"
 
 
-def _client(tmp_path: Path) -> tuple[TestClient, _Storage, _ChatService]:
-    storage = _Storage()
-    chat = _ChatService(storage, _config(tmp_path))
+def _make_app(
+    tmp_path: Path,
+    storage: _Storage,
+    chat: _ChatService,
+) -> FastAPI:
     app = FastAPI()
     app.state.storage = storage
     app.state.chat_service = chat
     app.state.session_service = _SessionService()
+    create_meerkat_app(app, _config(tmp_path))
+    return app
+
+
+def _client(
+    tmp_path: Path,
+    storage: _Storage | None = None,
+) -> tuple[TestClient, _Storage, _ChatService]:
+    storage = storage or _Storage()
+    chat = _ChatService(storage, _config(tmp_path))
+    app = _make_app(tmp_path, storage, chat)
     return (
-        TestClient(create_meerkat_app(app, _config(tmp_path))),
+        TestClient(app),
         storage,
         chat,
     )
@@ -161,6 +217,92 @@ def test_post_message_creates_thread_and_returns_design_agent_shape(
     assert message.role == "user"
     assert message.get_text_content() == "hello"
     assert (owner, agent_id, session_id) in storage.sessions
+
+
+def test_customizations_apply_on_new_app_instance(tmp_path: Path):
+    storage = _Storage()
+    first, _, _ = _client(tmp_path, storage)
+    first.put(
+        "/admin/customizations/model",
+        json={
+            "model": "qwen-plus",
+            "base_url": "https://api.example.com",
+            "api_key": "secret-api-key",
+        },
+    )
+    first.put(
+        "/admin/customizations/prompt",
+        json={"text": "Answer carefully."},
+    )
+
+    chat = _ChatService(storage, _config(tmp_path))
+    second = TestClient(_make_app(tmp_path, storage, chat))
+    response = second.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 200
+    agent = storage.agents["alice"][0]
+    assert agent.data.system_prompt == "Answer carefully."
+    session = next(iter(storage.sessions.values()))
+    model = session.config.chat_model_config
+    assert model is not None
+    assert model.model == "qwen-plus"
+    assert model.type == "openai_credential"
+    assert model.credential_id == "meerkat-model"
+
+
+def test_file_lock_serializes_same_thread_across_app_instances(tmp_path: Path):
+    storage = _Storage()
+    first_chat = _BlockingChatService(storage, _config(tmp_path))
+    second_chat = _BlockingChatService(storage, _config(tmp_path))
+    first_app = _make_app(tmp_path, storage, first_chat)
+    second_app = _make_app(tmp_path, storage, second_chat)
+
+    async def run() -> None:
+        async with (
+            AsyncClient(
+                transport=ASGITransport(app=first_app),
+                base_url="http://first",
+            ) as first_client,
+            AsyncClient(
+                transport=ASGITransport(app=second_app),
+                base_url="http://second",
+            ) as second_client,
+        ):
+            first_request = asyncio.create_task(
+                first_client.post(
+                    "/threads/thread-1/messages",
+                    json={"text": "first"},
+                    headers=ALICE,
+                ),
+            )
+            await first_chat.started.wait()
+            second_request = asyncio.create_task(
+                second_client.post(
+                    "/threads/thread-1/messages",
+                    json={"text": "second"},
+                    headers=ALICE,
+                ),
+            )
+            await asyncio.sleep(0.2)
+            assert not second_chat.calls
+            first_chat.release.set()
+            first = await first_request
+            second_chat.release.set()
+            second = await second_request
+            assert first.status_code == 200
+            assert second.status_code == 200
+
+    asyncio.run(run())
+    assert [call[3].get_text_content() for call in first_chat.calls] == [
+        "first"
+    ]
+    assert [call[3].get_text_content() for call in second_chat.calls] == [
+        "second"
+    ]
 
 
 def test_get_updates_returns_cursor(tmp_path: Path):

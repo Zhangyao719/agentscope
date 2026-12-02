@@ -2,10 +2,10 @@
 
 import re
 import json
-import threading
+import asyncio
 import tomllib
 from io import BytesIO
-from contextlib import contextmanager
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 from zipfile import BadZipFile, ZipFile
@@ -75,9 +75,9 @@ def _write(path: Path, content: bytes) -> None:
     partial.replace(path)
 
 
-@contextmanager
-def _customization_lock(app: FastAPI):
-    with app.state.meerkat_customization_lock:
+@asynccontextmanager
+async def _customization_lock(app: FastAPI):
+    async with app.state.meerkat_customization_lock:
         yield
 
 
@@ -202,7 +202,7 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
     """Mount the design-agent customization routes on both prefixes."""
     folder = _customization_dir(config)
     app.state.meerkat_customization_status = _load_status(config)
-    app.state.meerkat_customization_lock = threading.Lock()
+    app.state.meerkat_customization_lock = asyncio.Lock()
     router = APIRouter(tags=["customizations"])
 
     @router.get("", response_model=CustomizationStatus)
@@ -214,16 +214,16 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
         body: CustomizationConfig,
         request: Request,
     ) -> CustomizationUpdate:
-        credential_id = await request.app.state.storage.upsert_credential(
-            user_id="meerkat",
-            credential_data=OpenAICredential(
-                id="meerkat-model",
-                name="Meerkat model",
-                api_key=SecretStr(body.api_key),
-                base_url=body.base_url,
-            ),
-        )
-        with _customization_lock(request.app):
+        async with _customization_lock(request.app):
+            credential_id = await request.app.state.storage.upsert_credential(
+                user_id="meerkat",
+                credential_data=OpenAICredential(
+                    id="meerkat-model",
+                    name="Meerkat model",
+                    api_key=SecretStr(body.api_key),
+                    base_url=body.base_url,
+                ),
+            )
             status = request.app.state.meerkat_customization_status
             status.model.model = body.model
             status.model.base_url = body.base_url
@@ -231,6 +231,7 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
                 folder / "model.json",
                 json.dumps(
                     {
+                        "type": "openai_credential",
                         "model": body.model,
                         "base_url": body.base_url,
                         "credential_id": credential_id,
@@ -240,18 +241,18 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
         return CustomizationUpdate()
 
     @router.put("/prompt", response_model=CustomizationUpdate)
-    def put_prompt(
+    async def put_prompt(
         body: PromptConfig,
         request: Request,
     ) -> CustomizationUpdate:
-        with _customization_lock(request.app):
+        async with _customization_lock(request.app):
             request.app.state.meerkat_customization_status.prompt = body.text
             _write(folder / "prompt.txt", body.text.encode("utf-8"))
         return CustomizationUpdate()
 
     @router.delete("/prompt", response_model=CustomizationUpdate)
-    def delete_prompt(request: Request) -> CustomizationUpdate:
-        with _customization_lock(request.app):
+    async def delete_prompt(request: Request) -> CustomizationUpdate:
+        async with _customization_lock(request.app):
             request.app.state.meerkat_customization_status.prompt = ""
             _write(folder / "prompt.txt", b"")
         return CustomizationUpdate()
@@ -269,7 +270,7 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
                 detail="skill ZIP is over 64 MiB",
             )
         description = _skill_description(name, content)
-        with _customization_lock(request.app):
+        async with _customization_lock(request.app):
             status = request.app.state.meerkat_customization_status
             status.skills = [
                 skill for skill in status.skills if skill.name != name
@@ -284,8 +285,11 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
         return CustomizationUpdate()
 
     @router.delete("/skills/{name}", response_model=CustomizationUpdate)
-    def delete_skill(name: str, request: Request) -> CustomizationUpdate:
-        with _customization_lock(request.app):
+    async def delete_skill(
+        name: str,
+        request: Request,
+    ) -> CustomizationUpdate:
+        async with _customization_lock(request.app):
             status = request.app.state.meerkat_customization_status
             status.skills = [
                 skill for skill in status.skills if skill.name != name
@@ -294,7 +298,7 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
         return CustomizationUpdate()
 
     @router.put("/mcp", response_model=CustomizationUpdate)
-    def put_mcp(
+    async def put_mcp(
         body: McpConfig,
         request: Request,
     ) -> CustomizationUpdate:
@@ -305,14 +309,14 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
                 status_code=422,
                 detail="MCP TOML is invalid",
             ) from exc
-        with _customization_lock(request.app):
+        async with _customization_lock(request.app):
             request.app.state.meerkat_customization_status.mcp = body.text
             _write(folder / "mcp.toml", body.text.encode("utf-8"))
         return CustomizationUpdate()
 
     @router.delete("/mcp", response_model=CustomizationUpdate)
-    def delete_mcp(request: Request) -> CustomizationUpdate:
-        with _customization_lock(request.app):
+    async def delete_mcp(request: Request) -> CustomizationUpdate:
+        async with _customization_lock(request.app):
             request.app.state.meerkat_customization_status.mcp = ""
             _write(folder / "mcp.toml", b"")
         return CustomizationUpdate()

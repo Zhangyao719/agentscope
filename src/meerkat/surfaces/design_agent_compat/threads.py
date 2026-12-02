@@ -1,7 +1,7 @@
 """Design-agent compatible HTTP thread API."""
 
-import asyncio
 import hashlib
+import json
 import re
 import uuid
 from contextlib import asynccontextmanager
@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import unquote
 
-from agentscope.app.storage import SessionConfig
+from agentscope.app.storage import ChatModelConfig, SessionConfig
 from agentscope.message import UserMsg
 from agentscope.types import ReplyFinishedReason
 from fastapi import (
@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from meerkat.config import MeerkatConfig
+from meerkat.surfaces.design_agent_compat.locks import thread_lock
 from meerkat.surfaces.design_agent_compat.auth import verify_caller_token
 from meerkat.surfaces.design_agent_compat.store import MeerkatStore
 
@@ -121,13 +122,11 @@ async def _thread_lock(
     thread_id: str,
     owner: str,
 ):
-    # shortcut: single-process deployment only; use a shared bus lock before
-    # running multiple app processes against one instance directory.
-    lock = request.app.state.meerkat_thread_locks.setdefault(
-        (thread_id, owner),
-        asyncio.Lock(),
-    )
-    async with lock:
+    async with thread_lock(
+        request.app.state.meerkat_config.price_table_path.parent,
+        owner,
+        thread_id,
+    ):
         yield
 
 
@@ -177,6 +176,59 @@ async def ensure_thread(
     )
     await store.create_thread(thread_id, session.id, owner)
     return await store.get_thread(thread_id, owner)
+
+
+async def apply_customizations(
+    app: FastAPI,
+    config: MeerkatConfig,
+    owner: str,
+    agent_id: str,
+    session_id: str,
+) -> None:
+    """Apply persisted instance prompt/model settings before a chat run."""
+    folder = config.price_table_path.parent / "customizations"
+    prompt_path = folder / "prompt.txt"
+    if prompt_path.exists():
+        agents = await app.state.storage.list_agents(owner)
+        agent = agents[0]
+        data = agent.data.model_copy(
+            update={"system_prompt": prompt_path.read_text(encoding="utf-8")},
+        )
+        await app.state.storage.upsert_agent(
+            owner,
+            agent.model_copy(update={"data": data}),
+        )
+
+    model_path = folder / "model.json"
+    if not model_path.exists():
+        return
+    settings = json.loads(model_path.read_text(encoding="utf-8"))
+    if not settings.get("model") or not settings.get("credential_id"):
+        return
+    session = await app.state.storage.get_session(
+        owner,
+        agent_id,
+        session_id,
+    )
+    if session is None:
+        return
+    updated = session.config.model_copy(
+        update={
+            "chat_model_config": ChatModelConfig(
+                type=settings.get("type", "openai_credential"),
+                credential_id=settings["credential_id"],
+                model=settings["model"],
+                parameters={},
+            ),
+        },
+    )
+    await app.state.storage.upsert_session(
+        user_id=owner,
+        agent_id=agent_id,
+        config=updated,
+        state=session.state,
+        session_id=session_id,
+    )
 
 
 def _latest_files(
@@ -231,7 +283,7 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
     app.state.meerkat_store_path = (
         config.price_table_path.parent / "meerkat.sqlite"
     )
-    app.state.meerkat_thread_locks = {}
+    app.state.meerkat_config = config
 
     @app.post(
         "/threads/{thread_id}/messages",
@@ -253,6 +305,13 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
                     create=True,
                 )
                 agent_id = await _agent_id(request.app, owner)
+                await apply_customizations(
+                    request.app,
+                    config,
+                    owner,
+                    agent_id,
+                    record.session_id,
+                )
                 session = await request.app.state.storage.get_session(
                     owner,
                     agent_id,

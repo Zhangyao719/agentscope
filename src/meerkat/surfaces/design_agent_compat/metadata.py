@@ -1,6 +1,7 @@
 """Design-agent usage and progress metadata."""
 
 import tomllib
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -71,9 +72,18 @@ def usage_metadata(calls: UsageSummary) -> dict:
         cache_write_tokens += call.cache_write_tokens
         price = prices.get(call.model_name)
         try:
-            input_usd = float(price["input_usd_per_million"])
-            output_usd = float(price["output_usd_per_million"])
-            if input_usd < 0 or output_usd < 0:
+            raw_input = price["input_usd_per_million"]
+            raw_output = price["output_usd_per_million"]
+            if isinstance(raw_input, bool) or isinstance(raw_output, bool):
+                raise ValueError
+            input_usd = float(raw_input)
+            output_usd = float(raw_output)
+            if (
+                input_usd < 0
+                or output_usd < 0
+                or not math.isfinite(input_usd)
+                or not math.isfinite(output_usd)
+            ):
                 raise ValueError
         except (KeyError, TypeError, ValueError):
             unpriced_calls += 1

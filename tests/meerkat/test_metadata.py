@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 from agentscope.event import ModelCallEndEvent
 from meerkat.surfaces.design_agent_compat.metadata import (
     PROGRESS_KEY,
@@ -71,6 +72,27 @@ def test_malformed_price_entries_are_unpriced(tmp_path: Path):
     price_path.write_text(
         '[models."qwen-plus"]\n'
         'input_usd_per_million = "bad"\n'
+        "output_usd_per_million = 0.8\n",
+        encoding="utf-8",
+    )
+    metadata = usage_metadata(_summary(price_path))
+
+    assert metadata[USAGE_KEY]["unpricedCalls"] == 1
+    assert metadata[USAGE_KEY]["estimatedUsd"] == 0.0
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["nan", "inf", "-inf", "true"],
+)
+def test_non_finite_or_boolean_prices_are_unpriced(
+    tmp_path: Path,
+    value: str,
+):
+    price_path = tmp_path / "prices.toml"
+    price_path.write_text(
+        '[models."qwen-plus"]\n'
+        f"input_usd_per_million = {value}\n"
         "output_usd_per_million = 0.8\n",
         encoding="utf-8",
     )

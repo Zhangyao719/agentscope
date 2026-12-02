@@ -3,13 +3,16 @@
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
+import asyncio
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 import json
 
 from meerkat import MeerkatConfig, create_meerkat_app
+from meerkat.surfaces.design_agent_compat import customizations
 
 MANAGEMENT = {"Authorization": "Bearer management-token"}
 MAX_SKILL_ZIP_BYTES = 64 * 1024 * 1024
@@ -47,14 +50,35 @@ class _CredentialStorage:
         return credential_data.id
 
 
+class _SlowCredentialStorage(_CredentialStorage):
+    def __init__(self) -> None:
+        super().__init__()
+        self.events = []
+
+    async def upsert_credential(self, user_id: str, credential_data):
+        await asyncio.sleep(0)
+        self.events.append(
+            ("credential", credential_data.api_key.get_secret_value()),
+        )
+        return await super().upsert_credential(user_id, credential_data)
+
+
+def _make_app(
+    config: MeerkatConfig,
+    storage: _CredentialStorage,
+) -> FastAPI:
+    app = FastAPI()
+    app.state.storage = storage
+    create_meerkat_app(app, config)
+    return app
+
+
 def _client(
     config: MeerkatConfig,
     storage: _CredentialStorage | None = None,
 ) -> TestClient:
     storage = storage or _CredentialStorage()
-    app = FastAPI()
-    app.state.storage = storage
-    return TestClient(create_meerkat_app(app, config))
+    return TestClient(_make_app(config, storage))
 
 
 def _skill_zip(files: dict[str, bytes]) -> tuple[str, BytesIO, str]:
@@ -166,6 +190,55 @@ def test_put_model_does_not_echo_api_key(tmp_path: Path):
         "base_url": "https://api.example.com",
     }
     assert "secret-api-key" not in status.text
+
+
+def test_put_model_serializes_credential_and_file_writes(
+    tmp_path: Path,
+    monkeypatch,
+):
+    storage = _SlowCredentialStorage()
+    app = _make_app(_config(tmp_path), storage)
+    def record_write(path, content: bytes) -> None:
+        storage.events.append(("write", json.loads(content)["model"]))
+
+    monkeypatch.setattr(customizations, "_write", record_write)
+
+    async def run() -> None:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            responses = await asyncio.gather(
+                *[
+                    client.put(
+                        "/api/customizations/model",
+                        json={
+                            "model": model,
+                            "api_key": f"key-{model}",
+                        },
+                        headers=MANAGEMENT,
+                    )
+                    for model in ("first", "second")
+                ],
+            )
+        assert [response.status_code for response in responses] == [200, 200]
+
+    asyncio.run(run())
+    events = storage.events
+    assert events in (
+        [
+            ("credential", "key-first"),
+            ("write", "first"),
+            ("credential", "key-second"),
+            ("write", "second"),
+        ],
+        [
+            ("credential", "key-second"),
+            ("write", "second"),
+            ("credential", "key-first"),
+            ("write", "first"),
+        ],
+    )
 
 
 def test_put_prompt_returns_restart_required(tmp_path: Path):

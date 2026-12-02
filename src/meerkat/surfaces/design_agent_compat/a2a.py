@@ -3,7 +3,6 @@
 import hashlib
 import json
 import time
-import asyncio
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Annotated, Any
@@ -66,7 +65,11 @@ from meerkat.surfaces.design_agent_compat.store import (
     MeerkatStore,
     TaskRecord,
 )
-from meerkat.surfaces.design_agent_compat.threads import ensure_thread
+from meerkat.surfaces.design_agent_compat.locks import thread_lock
+from meerkat.surfaces.design_agent_compat.threads import (
+    apply_customizations,
+    ensure_thread,
+)
 
 _EVENT_ADAPTER = TypeAdapter(
     Annotated[AgentEvent, Field(discriminator="type")],
@@ -100,7 +103,6 @@ class _MeerkatTaskStore(TaskStore):
         thread_id = _thread_id(owner, task.context_id)
         store = MeerkatStore(self._path)
         try:
-            await store.create_thread(thread_id, thread_id, owner)
             await store.save_task(
                 TaskRecord(
                     task_id=task.id,
@@ -310,11 +312,11 @@ class MeerkatA2AExecutor(AgentExecutor):
             self._config.price_table_path.parent / "meerkat.sqlite"
         )
         try:
-            lock = self._app.state.meerkat_thread_locks.setdefault(
-                (thread_id, owner),
-                asyncio.Lock(),
-            )
-            async with lock:
+            async with thread_lock(
+                self._config.price_table_path.parent,
+                owner,
+                thread_id,
+            ):
                 record = await ensure_thread(
                     self._app,
                     store,
@@ -335,6 +337,13 @@ class MeerkatA2AExecutor(AgentExecutor):
                 agent_id = await self._app.state.storage.list_agents(owner)
                 if len(agent_id) != 1:
                     raise RuntimeError("Meerkat requires one agent")
+                await apply_customizations(
+                    self._app,
+                    self._config,
+                    owner,
+                    agent_id[0].id,
+                    record.session_id,
+                )
                 await self._app.state.chat_service.run(
                     user_id=owner,
                     session_id=record.session_id,
