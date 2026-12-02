@@ -6,7 +6,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
-from urllib.parse import quote, unquote
+from urllib.parse import unquote
 
 from agentscope.app.storage import SessionConfig
 from agentscope.message import UserMsg
@@ -29,6 +29,7 @@ from meerkat.surfaces.design_agent_compat.store import MeerkatStore
 THREAD_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 MAX_ATTACHMENTS = 10
 MAX_ATTACHMENT_BYTES = 200 * 1024 * 1024
+CHUNK_BYTES = 1024 * 1024
 
 
 class MessageIn(BaseModel):
@@ -46,6 +47,17 @@ class Updates(BaseModel):
     cursor: int
 
 
+def _disk_name(name: str) -> str:
+    return "".join(
+        (
+            char
+            if char.isascii() and (char.isalnum() or char in "-_")
+            else f"%{ord(char):02X}"
+        )
+        for char in name
+    )
+
+
 def _workspace(
     config: MeerkatConfig,
     owner: str,
@@ -54,8 +66,8 @@ def _workspace(
     return (
         config.price_table_path.parent
         / "meerkat-threads"
-        / quote(owner, safe="")
-        / thread_id
+        / _disk_name(owner)
+        / _disk_name(thread_id)
         / "workspace"
     )
 
@@ -74,10 +86,6 @@ def _attachments_dir(
     thread_id: str,
 ) -> Path:
     return _workspace(config, owner, thread_id) / "attachments"
-
-
-def _disk_name(name: str) -> str:
-    return quote(name, safe="")
 
 
 async def _agent_id(request: Request, owner: str) -> str:
@@ -105,6 +113,8 @@ async def _thread_lock(
     thread_id: str,
     owner: str,
 ):
+    # shortcut: process-local only; add a shared lock before multi-process
+    # deployment.
     lock = request.app.state.meerkat_thread_locks.setdefault(
         (thread_id, owner),
         asyncio.Lock(),
@@ -155,6 +165,40 @@ def _latest_files(
     return sorted(
         unquote(path.name) for path in folder.iterdir() if path.is_file()
     )
+
+
+async def _save_upload(
+    upload: UploadFile,
+    folder: Path,
+    name: str,
+) -> None:
+    if upload.size is not None and upload.size > MAX_ATTACHMENT_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="a file is over 200 MiB",
+        )
+    target = folder / _disk_name(name)
+    partial = target.with_name(f"{target.name}.part")
+    written = 0
+    try:
+        with partial.open("wb") as output:
+            while chunk := await upload.read(CHUNK_BYTES):
+                written += len(chunk)
+                if written > MAX_ATTACHMENT_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="a file is over 200 MiB",
+                    )
+                output.write(chunk)
+        if upload.size is not None and written != upload.size:
+            raise HTTPException(
+                status_code=400,
+                detail="uploaded file size changed",
+            )
+        partial.replace(target)
+    except Exception:
+        partial.unlink(missing_ok=True)
+        raise
 
 
 def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
@@ -288,22 +332,8 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
                         status_code=413,
                         detail=f"at most {MAX_ATTACHMENTS} files",
                     )
-                loaded: list[tuple[str, bytes]] = []
+                loaded: list[str] = []
                 for upload in files:
-                    if (
-                        upload.size is not None
-                        and upload.size > MAX_ATTACHMENT_BYTES
-                    ):
-                        raise HTTPException(
-                            status_code=413,
-                            detail="a file is over 200 MiB",
-                        )
-                    content = await upload.read(MAX_ATTACHMENT_BYTES + 1)
-                    if len(content) > MAX_ATTACHMENT_BYTES:
-                        raise HTTPException(
-                            status_code=413,
-                            detail="a file is over 200 MiB",
-                        )
                     name = Path(upload.filename or "attachment").name
                     if not THREAD_ID.fullmatch(name) or name in {".", ".."}:
                         raise HTTPException(
@@ -311,14 +341,12 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
                             detail="file names are letters, digits, dot, "
                             "dash, underscore",
                         )
-                    loaded.append((name, content))
+                    loaded.append(name)
                 folder = _attachments_dir(config, owner, thread_id)
                 folder.mkdir(parents=True, exist_ok=True)
-                for name, content in loaded:
-                    (folder / _disk_name(name)).write_bytes(content)
-        return {
-            "paths": [f"/workspace/attachments/{name}" for name, _ in loaded]
-        }
+                for upload, name in zip(files, loaded, strict=True):
+                    await _save_upload(upload, folder, name)
+        return {"paths": [f"/workspace/attachments/{name}" for name in loaded]}
 
     @app.get("/threads/{thread_id}/files/{name}")
     async def download(

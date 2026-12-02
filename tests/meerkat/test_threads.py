@@ -33,7 +33,10 @@ def _config(tmp_path: Path) -> MeerkatConfig:
 
 class _Storage:
     def __init__(self) -> None:
-        self.agents = {"alice": [SimpleNamespace(id="agent-1")]}
+        self.agents = {
+            "alice": [SimpleNamespace(id="agent-1")],
+            "bob": [SimpleNamespace(id="agent-1")],
+        }
         self.sessions = {}
         self.messages = {}
 
@@ -112,7 +115,7 @@ class _ChatService:
             / "files"
         )
         files.mkdir(parents=True, exist_ok=True)
-        (files / "card.txt").write_bytes(b"card")
+        (files / "card%2Etxt").write_bytes(b"card")
 
 
 class _SessionService:
@@ -218,15 +221,62 @@ def test_attachments_are_limited_to_10_files_and_200_mib(tmp_path: Path):
         ]
     }
     assert too_large.status_code == 413
-    assert not (
+    target = (
         tmp_path
         / "meerkat-threads"
         / "alice"
         / "thread-1"
         / "workspace"
         / "attachments"
-        / "oversized.bin"
-    ).exists()
+        / "oversized%2Ebin"
+    )
+    assert not target.exists()
+    assert not target.with_name("oversized%2Ebin.part").exists()
+
+
+def test_dotdot_thread_files_are_owner_scoped(tmp_path: Path):
+    client, _, _ = _client(tmp_path)
+    client.post(
+        "/threads/%2E%2E/attachments",
+        files={"files": ("marker.txt", b"alice", "text/plain")},
+        headers=ALICE,
+    )
+    shared_files = tmp_path / "meerkat-threads" / "workspace" / "files"
+    shared_files.mkdir(parents=True)
+    (shared_files / "secret.txt").write_bytes(b"alice-secret")
+    client.post(
+        "/threads/%2E%2E/attachments",
+        files={"files": ("marker.txt", b"bob", "text/plain")},
+        headers=BOB,
+    )
+
+    response = client.get(
+        "/threads/%2E%2E/files/secret.txt",
+        headers=BOB,
+    )
+
+    assert response.status_code == 404
+
+
+def test_colon_thread_attachments_work(tmp_path: Path):
+    client, _, _ = _client(tmp_path)
+    uploaded = client.post(
+        "/threads/thread:1/attachments",
+        files={"files": ("asset.txt", b"asset", "text/plain")},
+        headers=ALICE,
+    )
+
+    assert uploaded.status_code == 200
+    assert uploaded.json() == {"paths": ["/workspace/attachments/asset.txt"]}
+    assert (
+        tmp_path
+        / "meerkat-threads"
+        / "alice"
+        / "thread%3A1"
+        / "workspace"
+        / "attachments"
+        / "asset%2Etxt"
+    ).is_file()
 
 
 def test_file_download_is_owner_scoped(tmp_path: Path):
