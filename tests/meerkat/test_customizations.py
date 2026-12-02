@@ -12,6 +12,7 @@ from meerkat import MeerkatConfig, create_meerkat_app
 
 MANAGEMENT = {"Authorization": "Bearer management-token"}
 MAX_SKILL_ZIP_BYTES = 64 * 1024 * 1024
+ENCRYPTED_SKILL_ZIP = Path(__file__).with_name("encrypted_skill.zip")
 
 
 def _config(
@@ -204,6 +205,33 @@ def test_put_skill_accepts_nested_md_and_rejects_broken_frontmatter(
     assert valid.json() == {"restart_required": True}
     assert broken.status_code == 422
     assert non_mapping.status_code == 422
+
+
+def test_put_skill_rejects_encrypted_skill_md_without_state_change(
+    tmp_path: Path,
+):
+    client = _client(_config(tmp_path))
+    with ZipFile(ENCRYPTED_SKILL_ZIP) as archive:
+        assert archive.getinfo("SKILL.md").flag_bits & 1
+
+    before = client.get("/api/customizations", headers=MANAGEMENT)
+    response = client.put(
+        "/api/customizations/skills/my-skill",
+        files={
+            "file": (
+                "skill.zip",
+                ENCRYPTED_SKILL_ZIP.read_bytes(),
+                "application/zip",
+            )
+        },
+        headers=MANAGEMENT,
+    )
+    after = client.get("/api/customizations", headers=MANAGEMENT)
+
+    assert response.status_code == 422
+    assert before.status_code == 200
+    assert after.status_code == 200
+    assert after.json()["skills"] == before.json()["skills"] == []
 
 
 def test_put_mcp_rejects_invalid_toml(tmp_path: Path):

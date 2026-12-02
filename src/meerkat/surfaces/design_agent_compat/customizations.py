@@ -104,8 +104,14 @@ async def _skill_description(name: str, upload: UploadFile) -> str:
                 detail="SKILL.md must be at the ZIP root or under the "
                 "skill name",
             )
-        with archive.open(path) as file:
-            raw = file.read(MAX_SKILL_MD_BYTES + 1)
+        try:
+            with archive.open(path) as file:
+                raw = file.read(MAX_SKILL_MD_BYTES + 1)
+        except (BadZipFile, RuntimeError, NotImplementedError) as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="SKILL.md cannot be read",
+            ) from exc
         if len(raw) > MAX_SKILL_MD_BYTES:
             raise HTTPException(
                 status_code=422, detail="SKILL.md is too large"
