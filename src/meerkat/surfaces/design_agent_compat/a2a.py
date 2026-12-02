@@ -3,9 +3,10 @@
 import hashlib
 import json
 import time
+import asyncio
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from a2a.server.agent_execution import (
     AgentExecutor,
@@ -38,9 +39,18 @@ from a2a.types import (
     TaskStatus,
 )
 from a2a.types.a2a_pb2 import Task as TaskProto
-from agentscope.event import ModelCallEndEvent, ModelCallStartEvent
+from agentscope.event import (
+    AgentEvent,
+    ModelCallEndEvent,
+    ModelCallStartEvent,
+    ToolCallStartEvent,
+)
+from agentscope.app.message_bus import MessageBusKeys
+from agentscope.message import UserMsg
+from agentscope.types import ReplyFinishedReason
 from fastapi import FastAPI
 from google.protobuf.json_format import MessageToDict, ParseDict
+from pydantic import Field, TypeAdapter
 from starlette.requests import Request
 
 from meerkat.config import MeerkatConfig
@@ -55,6 +65,11 @@ from meerkat.surfaces.design_agent_compat.metadata import (
 from meerkat.surfaces.design_agent_compat.store import (
     MeerkatStore,
     TaskRecord,
+)
+from meerkat.surfaces.design_agent_compat.threads import ensure_thread
+
+_EVENT_ADAPTER = TypeAdapter(
+    Annotated[AgentEvent, Field(discriminator="type")],
 )
 
 
@@ -167,8 +182,13 @@ class _MeerkatTaskStore(TaskStore):
 class MeerkatA2AExecutor(AgentExecutor):
     """Run one design-agent A2A task and publish status metadata."""
 
-    def __init__(self, config: MeerkatConfig) -> None:
+    def __init__(
+        self,
+        config: MeerkatConfig,
+        app: FastAPI,
+    ) -> None:
         self._config = config
+        self._app = app
 
     def usage_metadata_from_events(
         self,
@@ -206,12 +226,39 @@ class MeerkatA2AExecutor(AgentExecutor):
             )
         )
 
-    def _metadata(self, state: str, started: float) -> dict[str, Any]:
-        return self.usage_metadata_from_events(()) | progress_metadata(
+    def _metadata(
+        self,
+        state: str,
+        started: float,
+        events: Iterable[Any] = (),
+    ) -> dict[str, Any]:
+        events = tuple(events)
+        tool = next(
+            (
+                event.tool_call_name
+                for event in reversed(events)
+                if isinstance(event, ToolCallStartEvent)
+            ),
             "a2a",
+        )
+        return self.usage_metadata_from_events(events) | progress_metadata(
             "a2a",
+            tool,
             state,
             time.monotonic() - started,
+        )
+
+    async def _events_since(self, session_id: str, cursor: str | None):
+        bus = getattr(self._app.state, "message_bus", None)
+        if bus is None:
+            return ()
+        entries = await bus.log_read(
+            MessageBusKeys.session_events(session_id),
+            since=cursor,
+            max_count=10_000,
+        )
+        return tuple(
+            _EVENT_ADAPTER.validate_python(payload) for _, payload in entries
         )
 
     async def execute(
@@ -241,6 +288,8 @@ class MeerkatA2AExecutor(AgentExecutor):
         assert context.task_id is not None
         assert context.context_id is not None
         started = time.monotonic()
+        owner = context.call_context.state["owner"]
+        thread_id = _thread_id(owner, context.context_id)
         await event_queue.enqueue_event(
             Task(
                 id=context.task_id,
@@ -257,11 +306,73 @@ class MeerkatA2AExecutor(AgentExecutor):
             TaskState.TASK_STATE_WORKING,
             metadata=self._metadata("running", started),
         )
+        store = MeerkatStore(
+            self._config.price_table_path.parent / "meerkat.sqlite"
+        )
+        try:
+            lock = self._app.state.meerkat_thread_locks.setdefault(
+                (thread_id, owner),
+                asyncio.Lock(),
+            )
+            async with lock:
+                record = await ensure_thread(
+                    self._app,
+                    store,
+                    thread_id,
+                    owner,
+                    create=True,
+                )
+                bus = getattr(self._app.state, "message_bus", None)
+                before = (
+                    await bus.log_read(
+                        MessageBusKeys.session_events(record.session_id),
+                        max_count=10_000,
+                    )
+                    if bus is not None
+                    else []
+                )
+                cursor = before[-1][0] if before else None
+                agent_id = await self._app.state.storage.list_agents(owner)
+                if len(agent_id) != 1:
+                    raise RuntimeError("Meerkat requires one agent")
+                await self._app.state.chat_service.run(
+                    user_id=owner,
+                    session_id=record.session_id,
+                    agent_id=agent_id[0].id,
+                    input_msg=UserMsg(name=owner, content=text),
+                )
+                events = await self._events_since(
+                    record.session_id,
+                    cursor,
+                )
+                session = await self._app.state.storage.get_session(
+                    owner,
+                    agent_id[0].id,
+                    record.session_id,
+                )
+                reply = (
+                    await self._app.state.storage.get_message(
+                        owner,
+                        record.session_id,
+                        session.state.reply_id,
+                    )
+                    if session is not None
+                    else None
+                )
+        finally:
+            store._db.close()  # noqa: SLF001
+        if (
+            reply is None
+            or reply.finished_reason != ReplyFinishedReason.COMPLETED
+        ):
+            raise RuntimeError("AgentScope did not complete the reply")
+
+        reply_text = reply.get_text_content()
         await updater.add_artifact(
-            [Part(text=text)],
+            [Part(text=reply_text)],
             artifact_id=f"{context.task_id}-reply",
             last_chunk=True,
-            metadata=self._metadata("completed", started),
+            metadata=self._metadata("completed", started, events),
         )
         await updater.update_status(
             TaskState.TASK_STATE_COMPLETED,
@@ -270,9 +381,9 @@ class MeerkatA2AExecutor(AgentExecutor):
                 role=Role.ROLE_AGENT,
                 task_id=context.task_id,
                 context_id=context.context_id,
-                parts=[Part(text=text)],
+                parts=[Part(text=reply_text)],
             ),
-            metadata=self._metadata("completed", started),
+            metadata=self._metadata("completed", started, events),
         )
 
     async def cancel(
@@ -321,7 +432,7 @@ def install_a2a(app: FastAPI, config: MeerkatConfig) -> None:
     )
     context_builder = _CallerContextBuilder()
     handler = DefaultRequestHandler(
-        agent_executor=MeerkatA2AExecutor(config),
+        agent_executor=MeerkatA2AExecutor(config, app),
         task_store=store,
         agent_card=card,
         request_context_builder=SimpleRequestContextBuilder(),

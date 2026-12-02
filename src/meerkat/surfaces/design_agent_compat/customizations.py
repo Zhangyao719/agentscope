@@ -1,11 +1,16 @@
 """Design-agent compatible instance customizations."""
 
 import re
+import json
+import threading
 import tomllib
 from io import BytesIO
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Annotated
 from zipfile import BadZipFile, ZipFile
 
+from agentscope.credential import OpenAICredential
 import frontmatter
 from yaml import YAMLError
 from fastapi import (
@@ -18,6 +23,7 @@ from fastapi import (
     UploadFile,
 )
 from pydantic import BaseModel, Field
+from pydantic import SecretStr
 
 from meerkat.config import MeerkatConfig
 from meerkat.surfaces.design_agent_compat.auth import verify_management_token
@@ -58,6 +64,23 @@ class CustomizationStatus(BaseModel):
     model: CustomizationModelStatus
 
 
+def _customization_dir(config: MeerkatConfig) -> Path:
+    return config.price_table_path.parent / "customizations"
+
+
+def _write(path: Path, content: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f"{path.name}.tmp")
+    partial.write_bytes(content)
+    partial.replace(path)
+
+
+@contextmanager
+def _customization_lock(app: FastAPI):
+    with app.state.meerkat_customization_lock:
+        yield
+
+
 class PromptConfig(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_PROMPT_CHARS)
 
@@ -70,13 +93,9 @@ class CustomizationUpdate(BaseModel):
     restart_required: bool = True
 
 
-async def _skill_description(name: str, upload: UploadFile) -> str:
+def _skill_description(name: str, content: bytes) -> str:
     if not SKILL_NAME.fullmatch(name) or len(name) > MAX_SKILL_NAME_CHARS:
         raise HTTPException(status_code=422, detail="invalid skill name")
-    if upload.size is not None and upload.size > MAX_SKILL_ZIP_BYTES:
-        raise HTTPException(status_code=413, detail="skill ZIP is over 64 MiB")
-
-    content = await upload.read(MAX_SKILL_ZIP_BYTES + 1)
     if len(content) > MAX_SKILL_ZIP_BYTES:
         raise HTTPException(status_code=413, detail="skill ZIP is over 64 MiB")
     try:
@@ -139,15 +158,51 @@ async def _skill_description(name: str, upload: UploadFile) -> str:
     return description
 
 
+def _load_status(config: MeerkatConfig) -> CustomizationStatus:
+    folder = _customization_dir(config)
+    model_path = folder / "model.json"
+    model = (
+        json.loads(model_path.read_text(encoding="utf-8"))
+        if model_path.exists()
+        else {}
+    )
+    skills = []
+    for path in sorted((folder / "skills").glob("*.zip")):
+        skills.append(
+            CustomizationSkillStatus(
+                name=path.stem,
+                description=_skill_description(
+                    path.stem,
+                    path.read_bytes(),
+                ),
+                editable=True,
+            ),
+        )
+    return CustomizationStatus(
+        restart_required=False,
+        prompt=(
+            (folder / "prompt.txt").read_text(encoding="utf-8")
+            if (folder / "prompt.txt").exists()
+            else ""
+        ),
+        mcp=(
+            (folder / "mcp.toml").read_text(encoding="utf-8")
+            if (folder / "mcp.toml").exists()
+            else ""
+        ),
+        skills=skills,
+        model=CustomizationModelStatus(
+            model=model.get("model", ""),
+            base_url=model.get("base_url"),
+        ),
+    )
+
+
 def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
     """Mount the design-agent customization routes on both prefixes."""
-    app.state.meerkat_customization_status = CustomizationStatus(
-        restart_required=False,
-        prompt="",
-        mcp="",
-        skills=[],
-        model=CustomizationModelStatus(model="", base_url=None),
-    )
+    folder = _customization_dir(config)
+    app.state.meerkat_customization_status = _load_status(config)
+    app.state.meerkat_customization_lock = threading.Lock()
     router = APIRouter(tags=["customizations"])
 
     @router.get("", response_model=CustomizationStatus)
@@ -155,13 +210,33 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
         return request.app.state.meerkat_customization_status
 
     @router.put("/model", response_model=CustomizationUpdate)
-    def put_model(
+    async def put_model(
         body: CustomizationConfig,
         request: Request,
     ) -> CustomizationUpdate:
-        status = request.app.state.meerkat_customization_status
-        status.model.model = body.model
-        status.model.base_url = body.base_url
+        credential_id = await request.app.state.storage.upsert_credential(
+            user_id="meerkat",
+            credential_data=OpenAICredential(
+                id="meerkat-model",
+                name="Meerkat model",
+                api_key=SecretStr(body.api_key),
+                base_url=body.base_url,
+            ),
+        )
+        with _customization_lock(request.app):
+            status = request.app.state.meerkat_customization_status
+            status.model.model = body.model
+            status.model.base_url = body.base_url
+            _write(
+                folder / "model.json",
+                json.dumps(
+                    {
+                        "model": body.model,
+                        "base_url": body.base_url,
+                        "credential_id": credential_id,
+                    },
+                ).encode("utf-8"),
+            )
         return CustomizationUpdate()
 
     @router.put("/prompt", response_model=CustomizationUpdate)
@@ -169,12 +244,16 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
         body: PromptConfig,
         request: Request,
     ) -> CustomizationUpdate:
-        request.app.state.meerkat_customization_status.prompt = body.text
+        with _customization_lock(request.app):
+            request.app.state.meerkat_customization_status.prompt = body.text
+            _write(folder / "prompt.txt", body.text.encode("utf-8"))
         return CustomizationUpdate()
 
     @router.delete("/prompt", response_model=CustomizationUpdate)
     def delete_prompt(request: Request) -> CustomizationUpdate:
-        request.app.state.meerkat_customization_status.prompt = ""
+        with _customization_lock(request.app):
+            request.app.state.meerkat_customization_status.prompt = ""
+            _write(folder / "prompt.txt", b"")
         return CustomizationUpdate()
 
     @router.put("/skills/{name}", response_model=CustomizationUpdate)
@@ -183,25 +262,35 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
         request: Request,
         file: Annotated[UploadFile, File()],
     ) -> CustomizationUpdate:
-        description = await _skill_description(name, file)
-        status = request.app.state.meerkat_customization_status
-        status.skills = [
-            skill for skill in status.skills if skill.name != name
-        ] + [
-            CustomizationSkillStatus(
-                name=name,
-                description=description,
-                editable=True,
+        content = await file.read(MAX_SKILL_ZIP_BYTES + 1)
+        if file.size is not None and file.size > MAX_SKILL_ZIP_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="skill ZIP is over 64 MiB",
             )
-        ]
+        description = _skill_description(name, content)
+        with _customization_lock(request.app):
+            status = request.app.state.meerkat_customization_status
+            status.skills = [
+                skill for skill in status.skills if skill.name != name
+            ] + [
+                CustomizationSkillStatus(
+                    name=name,
+                    description=description,
+                    editable=True,
+                )
+            ]
+            _write(folder / "skills" / f"{name}.zip", content)
         return CustomizationUpdate()
 
     @router.delete("/skills/{name}", response_model=CustomizationUpdate)
     def delete_skill(name: str, request: Request) -> CustomizationUpdate:
-        status = request.app.state.meerkat_customization_status
-        status.skills = [
-            skill for skill in status.skills if skill.name != name
-        ]
+        with _customization_lock(request.app):
+            status = request.app.state.meerkat_customization_status
+            status.skills = [
+                skill for skill in status.skills if skill.name != name
+            ]
+            (folder / "skills" / f"{name}.zip").unlink(missing_ok=True)
         return CustomizationUpdate()
 
     @router.put("/mcp", response_model=CustomizationUpdate)
@@ -216,12 +305,16 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
                 status_code=422,
                 detail="MCP TOML is invalid",
             ) from exc
-        request.app.state.meerkat_customization_status.mcp = body.text
+        with _customization_lock(request.app):
+            request.app.state.meerkat_customization_status.mcp = body.text
+            _write(folder / "mcp.toml", body.text.encode("utf-8"))
         return CustomizationUpdate()
 
     @router.delete("/mcp", response_model=CustomizationUpdate)
     def delete_mcp(request: Request) -> CustomizationUpdate:
-        request.app.state.meerkat_customization_status.mcp = ""
+        with _customization_lock(request.app):
+            request.app.state.meerkat_customization_status.mcp = ""
+            _write(folder / "mcp.toml", b"")
         return CustomizationUpdate()
 
     app.include_router(

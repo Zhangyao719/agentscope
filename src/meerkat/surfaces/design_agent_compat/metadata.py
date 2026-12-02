@@ -7,7 +7,6 @@ from typing import Any
 
 from agentscope.event import ModelCallEndEvent
 
-
 USAGE_KEY = "urn:design-agent:a2a:usage:v1"
 PROGRESS_KEY = "urn:design-agent:a2a:progress:v1"
 
@@ -71,12 +70,17 @@ def usage_metadata(calls: UsageSummary) -> dict:
         cache_read_tokens += call.cache_read_tokens
         cache_write_tokens += call.cache_write_tokens
         price = prices.get(call.model_name)
-        if price is None:
+        try:
+            input_usd = float(price["input_usd_per_million"])
+            output_usd = float(price["output_usd_per_million"])
+            if input_usd < 0 or output_usd < 0:
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
             unpriced_calls += 1
             continue
         estimated_usd += (
-            call.input_tokens * price["input_usd_per_million"] / 1_000_000
-            + call.output_tokens * price["output_usd_per_million"] / 1_000_000
+            call.input_tokens * input_usd / 1_000_000
+            + call.output_tokens * output_usd / 1_000_000
         )
 
     return {

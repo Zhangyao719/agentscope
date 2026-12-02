@@ -7,6 +7,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import json
 
 from meerkat import MeerkatConfig, create_meerkat_app
 
@@ -35,8 +36,25 @@ def _config(
     )
 
 
-def _client(config: MeerkatConfig) -> TestClient:
-    return TestClient(create_meerkat_app(FastAPI(), config))
+class _CredentialStorage:
+    def __init__(self) -> None:
+        self.credentials = {}
+
+    async def upsert_credential(self, user_id: str, credential_data):
+        self.credentials[(user_id, credential_data.id)] = (
+            credential_data.model_dump(mode="json")
+        )
+        return credential_data.id
+
+
+def _client(
+    config: MeerkatConfig,
+    storage: _CredentialStorage | None = None,
+) -> TestClient:
+    storage = storage or _CredentialStorage()
+    app = FastAPI()
+    app.state.storage = storage
+    return TestClient(create_meerkat_app(app, config))
 
 
 def _skill_zip(files: dict[str, bytes]) -> tuple[str, BytesIO, str]:
@@ -52,6 +70,56 @@ def _skill_md(name: str = "my-skill", description: str = "Does work") -> bytes:
     return (
         f"---\nname: {name}\ndescription: {description}\n---\n" "# Skill\n"
     ).encode("utf-8")
+
+
+def test_customizations_survive_new_app_instance(tmp_path: Path):
+    config = _config(tmp_path)
+    storage = _CredentialStorage()
+    first = _client(config, storage)
+    first.put(
+        "/api/customizations/model",
+        json={
+            "model": "qwen-plus",
+            "base_url": "https://api.example.com",
+            "api_key": "secret-api-key",
+        },
+        headers=MANAGEMENT,
+    )
+    first.put(
+        "/api/customizations/prompt",
+        json={"text": "Answer carefully."},
+        headers=MANAGEMENT,
+    )
+    first.put(
+        "/api/customizations/skills/my-skill",
+        files={"file": _skill_zip({"SKILL.md": _skill_md()})},
+        headers=MANAGEMENT,
+    )
+    first.put(
+        "/api/customizations/mcp",
+        json={"text": "[mcp]\nenabled = true\n"},
+        headers=MANAGEMENT,
+    )
+
+    second = _client(config, storage)
+    response = second.get("/api/customizations", headers=MANAGEMENT)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "restart_required": False,
+        "prompt": "Answer carefully.",
+        "mcp": "[mcp]\nenabled = true\n",
+        "skills": [
+            {"name": "my-skill", "description": "Does work", "editable": True}
+        ],
+        "model": {"model": "qwen-plus", "base_url": "https://api.example.com"},
+    }
+    model_file = tmp_path / "customizations" / "model.json"
+    assert "secret-api-key" not in model_file.read_text(encoding="utf-8")
+    assert "secret-api-key" not in json.dumps(
+        list(storage.credentials.values())
+    )
+    assert (tmp_path / "customizations" / "skills" / "my-skill.zip").is_file()
 
 
 def test_get_customizations_returns_exact_shape(tmp_path: Path):

@@ -9,7 +9,13 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from agentscope.app._bus_ops import publish_session_event
+from agentscope.app.message_bus import InMemoryMessageBus
+from agentscope.message import AssistantMsg
 from agentscope.event import ModelCallEndEvent, ModelCallStartEvent
+from agentscope.types import ReplyFinishedReason
+from types import SimpleNamespace
+from uuid import uuid4
 from meerkat import MeerkatConfig, create_meerkat_app
 from meerkat.surfaces.design_agent_compat.metadata import (
     PROGRESS_KEY,
@@ -34,8 +40,119 @@ def _config(tmp_path: Path) -> MeerkatConfig:
     )
 
 
+class _Storage:
+    def __init__(self) -> None:
+        self.agents = {"alice": [SimpleNamespace(id="agent-1")]}
+        self.sessions = {}
+        self.messages = {}
+
+    async def list_agents(self, owner: str) -> list:
+        return self.agents[owner]
+
+    async def upsert_session(
+        self,
+        user_id: str,
+        agent_id: str,
+        config: object,
+        state: object | None = None,
+        session_id: str | None = None,
+    ) -> object:
+        session_id = session_id or uuid4().hex
+        key = (user_id, agent_id, session_id)
+        if key not in self.sessions:
+            self.sessions[key] = SimpleNamespace(
+                id=session_id,
+                agent_id=agent_id,
+                config=config,
+                state=SimpleNamespace(context=[], reply_id=""),
+            )
+        return self.sessions[key]
+
+    async def get_session(
+        self,
+        owner: str,
+        agent_id: str,
+        session_id: str,
+    ) -> object | None:
+        return self.sessions.get((owner, agent_id, session_id))
+
+    async def upsert_message(self, owner: str, session_id: str, msg: object):
+        self.messages[(owner, session_id, msg.id)] = msg
+
+    async def get_message(
+        self,
+        owner: str,
+        session_id: str,
+        message_id: str,
+    ) -> object | None:
+        return self.messages.get((owner, session_id, message_id))
+
+
+class _ChatService:
+    def __init__(self, storage: _Storage, bus: InMemoryMessageBus):
+        self.storage = storage
+        self.bus = bus
+        self.calls = []
+
+    async def run(
+        self,
+        user_id: str,
+        session_id: str,
+        agent_id: str,
+        input_msg: object,
+    ) -> None:
+        self.calls.append((user_id, session_id, agent_id, input_msg))
+        reply = AssistantMsg(
+            name="agent",
+            content="real a2a reply",
+            finished_reason=ReplyFinishedReason.COMPLETED,
+        )
+        session = self.storage.sessions[(user_id, agent_id, session_id)]
+        session.state.context.append(reply)
+        session.state.reply_id = reply.id
+        await self.storage.upsert_message(user_id, session_id, reply)
+        for event in (
+            ModelCallStartEvent(
+                reply_id=reply.id,
+                model_name="qwen-plus",
+            ),
+            ModelCallEndEvent(
+                reply_id=reply.id,
+                input_tokens=1,
+                output_tokens=2,
+                cache_input_tokens=3,
+                cache_creation_input_tokens=4,
+            ),
+        ):
+            await publish_session_event(
+                self.bus,
+                session_id,
+                event.model_dump(mode="json"),
+            )
+
+
+def _app(tmp_path: Path) -> tuple[FastAPI, _Storage, _ChatService]:
+    (tmp_path / "prices.toml").write_text(
+        '[models."qwen-plus"]\n'
+        "input_usd_per_million = 0.0\n"
+        "output_usd_per_million = 0.0\n",
+        encoding="utf-8",
+    )
+    app = FastAPI()
+    storage = _Storage()
+    bus = InMemoryMessageBus()
+    chat = _ChatService(storage, bus)
+    app.state.storage = storage
+    app.state.message_bus = bus
+    app.state.chat_service = chat
+    app.state.session_service = SimpleNamespace()
+    create_meerkat_app(app, _config(tmp_path))
+    return app, storage, chat
+
+
 def _client(tmp_path: Path) -> TestClient:
-    return TestClient(create_meerkat_app(FastAPI(), _config(tmp_path)))
+    app, _, _ = _app(tmp_path)
+    return TestClient(app)
 
 
 def _headers() -> dict[str, str]:
@@ -301,7 +418,7 @@ def test_status_events_use_metadata_helpers(tmp_path: Path):
 
 
 def test_model_usage_correlates_start_and_end_by_reply_id(tmp_path: Path):
-    executor = MeerkatA2AExecutor(_config(tmp_path))
+    executor = MeerkatA2AExecutor(_config(tmp_path), FastAPI())
     usage = executor.usage_metadata_from_events(
         [
             ModelCallStartEvent(
@@ -323,3 +440,46 @@ def test_model_usage_correlates_start_and_end_by_reply_id(tmp_path: Path):
     assert usage[USAGE_KEY]["outputTokens"] == 2
     assert usage[USAGE_KEY]["cacheReadTokens"] == 3
     assert usage[USAGE_KEY]["cacheWriteTokens"] == 4
+
+
+def test_a2a_calls_chat_service_and_reports_real_usage(tmp_path: Path):
+    app, storage, chat = _app(tmp_path)
+    client = TestClient(app)
+
+    result = _send(client, _message())
+
+    assert chat.calls
+    owner, session_id, agent_id, message = chat.calls[0]
+    assert owner == "alice"
+    assert message.get_text_content() == "hello"
+    assert (owner, agent_id, session_id) in storage.sessions
+    task = result["result"]["task"]
+    assert task["status"]["message"]["parts"] == [{"text": "real a2a reply"}]
+    assert any(
+        artifact["parts"] == [{"text": "real a2a reply"}]
+        for artifact in task["artifacts"]
+    )
+
+    stream = client.post(
+        "/a2a",
+        json={**_message(), "method": "SendStreamingMessage"},
+        headers={**_headers(), "Accept": "text/event-stream"},
+    )
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in stream.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    usage = next(
+        event["result"]["statusUpdate"]["metadata"][USAGE_KEY]
+        for event in events
+        if "statusUpdate" in event.get("result", {})
+        and event["result"]["statusUpdate"]["metadata"][USAGE_KEY][
+            "modelCalls"
+        ]
+        == 1
+    )
+    assert usage["inputTokens"] == 1
+    assert usage["outputTokens"] == 2
+    assert usage["cacheReadTokens"] == 3
+    assert usage["cacheWriteTokens"] == 4

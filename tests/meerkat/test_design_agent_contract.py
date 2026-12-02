@@ -45,7 +45,12 @@ def _config(tmp_path: Path) -> MeerkatConfig:
 
 
 def _client(tmp_path: Path) -> TestClient:
-    return TestClient(create_meerkat_app(FastAPI(), _config(tmp_path)))
+    storage = _Storage()
+    app = FastAPI()
+    app.state.storage = storage
+    app.state.chat_service = _ChatService(storage)
+    app.state.session_service = _SessionService()
+    return TestClient(create_meerkat_app(app, _config(tmp_path)))
 
 
 def _message() -> dict[str, Any]:

@@ -66,6 +66,20 @@ def test_unpriced_call_increments_unpriced_calls(tmp_path: Path):
     assert metadata[USAGE_KEY]["estimatedCny"] == 0.0
 
 
+def test_malformed_price_entries_are_unpriced(tmp_path: Path):
+    price_path = tmp_path / "prices.toml"
+    price_path.write_text(
+        '[models."qwen-plus"]\n'
+        'input_usd_per_million = "bad"\n'
+        "output_usd_per_million = 0.8\n",
+        encoding="utf-8",
+    )
+    metadata = usage_metadata(_summary(price_path))
+
+    assert metadata[USAGE_KEY]["unpricedCalls"] == 1
+    assert metadata[USAGE_KEY]["estimatedUsd"] == 0.0
+
+
 def test_progress_metadata_matches_design_agent_contract():
     metadata = progress_metadata("step", "search", "running", 1.5)
 

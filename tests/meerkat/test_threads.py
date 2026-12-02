@@ -234,6 +234,41 @@ def test_attachments_are_limited_to_10_files_and_200_mib(tmp_path: Path):
     assert not target.with_name("oversized%2Ebin.part").exists()
 
 
+def test_duplicate_attachment_names_are_rejected(tmp_path: Path):
+    client, _, _ = _client(tmp_path)
+
+    response = client.post(
+        "/threads/thread-1/attachments",
+        files=[
+            ("files", ("same.txt", b"one", "text/plain")),
+            ("files", ("same.txt", b"two", "text/plain")),
+        ],
+        headers=ALICE,
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "file names must be unique"}
+
+
+def test_long_thread_ids_use_short_disk_segments(tmp_path: Path):
+    thread_id = "." * 128
+    client, _, _ = _client(tmp_path)
+
+    response = client.post(
+        f"/threads/{thread_id}/attachments",
+        files={"files": ("marker.txt", b"marker", "text/plain")},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 200
+    segments = [
+        path.name
+        for path in (tmp_path / "meerkat-threads" / "alice").iterdir()
+    ]
+    assert segments
+    assert all(len(segment) <= 32 for segment in segments)
+
+
 def test_dotdot_thread_files_are_owner_scoped(tmp_path: Path):
     client, _, _ = _client(tmp_path)
     client.post(

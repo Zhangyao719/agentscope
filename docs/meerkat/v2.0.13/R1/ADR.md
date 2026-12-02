@@ -311,3 +311,65 @@ Meerkat 保持同样的认证边界：
 
 - 需要为每个实例配置独立 management token。
 - 普通 caller token 不能修改 prompt、skill、MCP、model。
+
+---
+
+## ADR-011：A2A 复用 AgentScope ChatService 与 session event log
+
+### 决策
+
+A2A executor 注入 FastAPI app，复用 thread 层的 session 映射逻辑，调用
+`ChatService.run()`，并从 AgentScope message bus 的 replay log 采集模型和
+工具事件。
+
+### 原因
+
+- 避免 A2A echo 假实现。
+- 不新增模型调用、事件采集或进度子系统。
+- `caller + contextId` 到 session 的映射与 thread API 保持一致。
+
+### 后果
+
+- A2A reply 来自持久化的 AgentScope assistant message。
+- usage 元数据来自真实 `MODEL_CALL_START` / `MODEL_CALL_END`。
+- progress 元数据来自真实 tool call 事件，但 R1 只在 run 后汇总。
+
+---
+
+## ADR-012：customizations 使用实例目录持久化
+
+### 决策
+
+prompt、MCP TOML、model 配置和 skill ZIP 保存在
+`price_table_path.parent / "customizations"`。model 配置只保存 credential id；
+`api_key` 通过 AgentScope credential storage 保存。
+
+### 原因
+
+- design-agent customization 是实例级配置，必须跨重启生效。
+- 现有 AgentScope credential storage 已提供密钥存储能力。
+- 文件持久化足够小，直接映射现有 API 数据，不需要新子系统。
+
+### 后果
+
+- 新 app 实例启动时读取实例目录并重建 `/api/customizations` 状态。
+- `api_key` 不进入 HTTP 响应、`app.state` 或 model 配置文件。
+
+---
+
+## ADR-013：R1 锁边界为单进程部署
+
+### 决策
+
+Meerkat 外层同 thread 锁使用进程内 `asyncio.Lock`，R1 只承诺单进程部署。
+AgentScope `ChatService` 内部已有 message bus session 锁。
+
+### 原因
+
+- 引入 SQLite 或其它共享锁会扩大本轮实现面。
+- 现有 `ChatService` 已在 session 执行层提供跨进程串行能力。
+
+### 后果
+
+- 多进程部署前必须把 Meerkat 外层锁换成 message bus 共享锁或等价机制。
+- 该限制保留在 CHANGELOG 中。

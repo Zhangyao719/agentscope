@@ -1,8 +1,9 @@
 """Design-agent compatible HTTP thread API."""
 
+import asyncio
+import hashlib
 import re
 import uuid
-import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
@@ -58,6 +59,13 @@ def _disk_name(name: str) -> str:
     )
 
 
+def _disk_segment(name: str) -> str:
+    encoded = _disk_name(name)
+    if len(encoded) <= 64:
+        return encoded
+    return "h" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:31]
+
+
 def _workspace(
     config: MeerkatConfig,
     owner: str,
@@ -66,8 +74,8 @@ def _workspace(
     return (
         config.price_table_path.parent
         / "meerkat-threads"
-        / _disk_name(owner)
-        / _disk_name(thread_id)
+        / _disk_segment(owner)
+        / _disk_segment(thread_id)
         / "workspace"
     )
 
@@ -88,8 +96,8 @@ def _attachments_dir(
     return _workspace(config, owner, thread_id) / "attachments"
 
 
-async def _agent_id(request: Request, owner: str) -> str:
-    agents = await request.app.state.storage.list_agents(owner)
+async def _agent_id(app: FastAPI, owner: str) -> str:
+    agents = await app.state.storage.list_agents(owner)
     if len(agents) != 1:
         raise HTTPException(
             status_code=503,
@@ -113,8 +121,8 @@ async def _thread_lock(
     thread_id: str,
     owner: str,
 ):
-    # shortcut: process-local only; add a shared lock before multi-process
-    # deployment.
+    # shortcut: single-process deployment only; use a shared bus lock before
+    # running multiple app processes against one instance directory.
     lock = request.app.state.meerkat_thread_locks.setdefault(
         (thread_id, owner),
         asyncio.Lock(),
@@ -131,6 +139,23 @@ async def _owned(
     *,
     create: bool,
 ) -> object:
+    return await ensure_thread(
+        request.app,
+        store,
+        thread_id,
+        owner,
+        create=create,
+    )
+
+
+async def ensure_thread(
+    app: FastAPI,
+    store: MeerkatStore,
+    thread_id: str,
+    owner: str,
+    *,
+    create: bool,
+) -> object:
     if not THREAD_ID.fullmatch(thread_id):
         raise HTTPException(status_code=404, detail="no such thread")
     record = await store.get_thread(thread_id, owner)
@@ -139,9 +164,9 @@ async def _owned(
             raise HTTPException(status_code=404, detail="no such thread")
         return record
 
-    agent_id = await _agent_id(request, owner)
+    agent_id = await _agent_id(app, owner)
     session_id = f"meerkat-{uuid.uuid4().hex}"
-    session = await request.app.state.storage.upsert_session(
+    session = await app.state.storage.upsert_session(
         user_id=owner,
         agent_id=agent_id,
         config=SessionConfig(
@@ -227,7 +252,7 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
                     owner,
                     create=True,
                 )
-                agent_id = await _agent_id(request, owner)
+                agent_id = await _agent_id(request.app, owner)
                 session = await request.app.state.storage.get_session(
                     owner,
                     agent_id,
@@ -293,7 +318,7 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
                 owner,
                 create=False,
             )
-        agent_id = await _agent_id(request, owner)
+        agent_id = await _agent_id(request.app, owner)
         session = await request.app.state.storage.get_session(
             owner,
             agent_id,
@@ -342,6 +367,11 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
                             "dash, underscore",
                         )
                     loaded.append(name)
+                if len(set(loaded)) != len(loaded):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="file names must be unique",
+                    )
                 folder = _attachments_dir(config, owner, thread_id)
                 folder.mkdir(parents=True, exist_ok=True)
                 for upload, name in zip(files, loaded, strict=True):
