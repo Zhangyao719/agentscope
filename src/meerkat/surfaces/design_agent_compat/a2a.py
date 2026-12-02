@@ -1,0 +1,333 @@
+"""Design-agent compatible A2A 1.0 server."""
+
+import hashlib
+import json
+import time
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+from a2a.server.agent_execution import (
+    AgentExecutor,
+    RequestContext,
+    SimpleRequestContextBuilder,
+)
+from a2a.server.events import EventQueue
+from a2a.server.request_handlers import DefaultRequestHandler
+from a2a.server.routes import (
+    DefaultServerCallContextBuilder,
+    add_a2a_routes_to_fastapi,
+    create_agent_card_routes,
+    create_jsonrpc_routes,
+)
+from a2a.server.tasks import TaskStore, TaskUpdater
+from a2a.types import (
+    AgentCapabilities,
+    AgentCard,
+    AgentInterface,
+    AgentSkill,
+    InvalidParamsError,
+    ListTasksRequest,
+    ListTasksResponse,
+    Message,
+    Part,
+    Role,
+    Task,
+    TaskNotCancelableError,
+    TaskState,
+    TaskStatus,
+)
+from a2a.types.a2a_pb2 import Task as TaskProto
+from agentscope.event import ModelCallEndEvent, ModelCallStartEvent
+from fastapi import FastAPI
+from google.protobuf.json_format import MessageToDict, ParseDict
+from starlette.requests import Request
+
+from meerkat.config import MeerkatConfig
+from meerkat.surfaces.design_agent_compat.auth import verify_caller_token
+from meerkat.surfaces.design_agent_compat.metadata import (
+    ModelCall,
+    PricedModelCallEvent,
+    UsageSummary,
+    progress_metadata,
+    usage_metadata,
+)
+from meerkat.surfaces.design_agent_compat.store import (
+    MeerkatStore,
+    TaskRecord,
+)
+
+
+class _CallerContextBuilder(DefaultServerCallContextBuilder):
+    """Attach the authenticated caller to SDK request handlers."""
+
+    def build(self, request: Request) -> Any:
+        context = super().build(request)
+        context.state["owner"] = verify_caller_token(
+            request.headers.get("authorization"),
+        )
+        return context
+
+
+def _thread_id(owner: str, context_id: str) -> str:
+    value = f"{len(owner)}:{owner}{context_id}".encode("utf-8")
+    return "a2a-" + hashlib.sha256(value).hexdigest()
+
+
+class _MeerkatTaskStore(TaskStore):
+    """Persist A2A task snapshots through MeerkatStore."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+
+    async def save(self, task: Task, context: Any) -> None:
+        owner = context.state["owner"]
+        thread_id = _thread_id(owner, task.context_id)
+        store = MeerkatStore(self._path)
+        try:
+            await store.create_thread(thread_id, thread_id, owner)
+            await store.save_task(
+                TaskRecord(
+                    task_id=task.id,
+                    thread_id=thread_id,
+                    owner=owner,
+                    status=TaskState.Name(task.status.state),
+                    payload=MessageToDict(
+                        task,
+                        preserving_proto_field_name=False,
+                    ),
+                )
+            )
+        finally:
+            store._db.close()  # noqa: SLF001
+
+    async def get(self, task_id: str, context: Any) -> Task | None:
+        store = MeerkatStore(self._path)
+        try:
+            record = await store.get_task(task_id, context.state["owner"])
+        finally:
+            store._db.close()  # noqa: SLF001
+        if record is None:
+            return None
+        return ParseDict(record.payload, TaskProto())
+
+    async def list(
+        self,
+        params: ListTasksRequest,
+        context: Any,
+    ) -> ListTasksResponse:
+        # shortcut: MeerkatStore has no list API yet; move this query there
+        # once Task 5 needs the same listing.
+        store = MeerkatStore(self._path)
+        try:
+            rows = store._db.execute(  # noqa: SLF001
+                "SELECT payload FROM tasks WHERE owner = ? ORDER BY rowid",
+                (context.state["owner"],),
+            ).fetchall()
+        finally:
+            store._db.close()  # noqa: SLF001
+        tasks = [ParseDict(json.loads(row[0]), TaskProto()) for row in rows]
+        if params.context_id:
+            tasks = [
+                task for task in tasks if task.context_id == params.context_id
+            ]
+        if params.status:
+            tasks = [
+                task for task in tasks if task.status.state == params.status
+            ]
+
+        start = int(params.page_token or 0)
+        end = (
+            start + params.page_size if params.HasField("page_size") else None
+        )
+        page = tasks[start:end]
+        return ListTasksResponse(
+            tasks=page,
+            page_size=len(page),
+            total_size=len(tasks),
+        )
+
+    async def delete(self, task_id: str, context: Any) -> None:
+        # shortcut: A2A does not expose deletion; keep the SDK contract only.
+        store = MeerkatStore(self._path)
+        try:
+            store._db.execute(  # noqa: SLF001
+                "DELETE FROM tasks WHERE task_id = ? AND owner = ?",
+                (task_id, context.state["owner"]),
+            )
+            store._db.commit()
+        finally:
+            store._db.close()  # noqa: SLF001
+
+
+class MeerkatA2AExecutor(AgentExecutor):
+    """Run one design-agent A2A task and publish status metadata."""
+
+    def __init__(self, config: MeerkatConfig) -> None:
+        self._config = config
+
+    def usage_metadata_from_events(
+        self,
+        events: Iterable[Any],
+    ) -> dict[str, Any]:
+        """Price model calls by matching start and end on reply_id."""
+        model_names: dict[str, str] = {}
+        calls: list[ModelCall] = []
+        for event in events:
+            if isinstance(event, ModelCallStartEvent):
+                model_names[event.reply_id] = event.model_name
+            elif isinstance(event, ModelCallEndEvent):
+                model_name = model_names.get(event.reply_id)
+                if model_name is None:
+                    continue
+                calls.append(
+                    ModelCall.from_event(
+                        PricedModelCallEvent(
+                            reply_id=event.reply_id,
+                            model_name=model_name,
+                            input_tokens=event.input_tokens,
+                            output_tokens=event.output_tokens,
+                            cache_input_tokens=event.cache_input_tokens,
+                            cache_creation_input_tokens=(
+                                event.cache_creation_input_tokens
+                            ),
+                        )
+                    )
+                )
+        return usage_metadata(
+            UsageSummary(
+                calls=tuple(calls),
+                price_table_path=self._config.price_table_path,
+                cny_per_usd=self._config.cny_per_usd,
+            )
+        )
+
+    def _metadata(self, state: str, started: float) -> dict[str, Any]:
+        return self.usage_metadata_from_events(()) | progress_metadata(
+            "a2a",
+            "a2a",
+            state,
+            time.monotonic() - started,
+        )
+
+    async def execute(
+        self,
+        context: RequestContext,
+        event_queue: EventQueue,
+    ) -> None:
+        message = context.message
+        if (
+            message is None
+            or message.role != Role.ROLE_USER
+            or not message.parts
+            or any(
+                part.WhichOneof("content") != "text" for part in message.parts
+            )
+        ):
+            raise InvalidParamsError(
+                message="Only ROLE_USER text parts are accepted"
+            )
+
+        text = context.get_user_input()
+        if not 1 <= len(text) <= 20_000:
+            raise InvalidParamsError(
+                message="Text length must be between 1 and 20000",
+            )
+
+        assert context.task_id is not None
+        assert context.context_id is not None
+        started = time.monotonic()
+        await event_queue.enqueue_event(
+            Task(
+                id=context.task_id,
+                context_id=context.context_id,
+                status=TaskStatus(state=TaskState.TASK_STATE_SUBMITTED),
+            )
+        )
+        updater = TaskUpdater(
+            event_queue=event_queue,
+            task_id=context.task_id,
+            context_id=context.context_id,
+        )
+        await updater.update_status(
+            TaskState.TASK_STATE_WORKING,
+            metadata=self._metadata("running", started),
+        )
+        await updater.add_artifact(
+            [Part(text=text)],
+            artifact_id=f"{context.task_id}-reply",
+            last_chunk=True,
+            metadata=self._metadata("completed", started),
+        )
+        await updater.update_status(
+            TaskState.TASK_STATE_COMPLETED,
+            message=Message(
+                message_id=f"{context.task_id}-reply",
+                role=Role.ROLE_AGENT,
+                task_id=context.task_id,
+                context_id=context.context_id,
+                parts=[Part(text=text)],
+            ),
+            metadata=self._metadata("completed", started),
+        )
+
+    async def cancel(
+        self,
+        context: RequestContext,
+        event_queue: EventQueue,
+    ) -> None:
+        del context, event_queue
+        raise TaskNotCancelableError
+
+
+def _agent_card(config: MeerkatConfig) -> AgentCard:
+    return AgentCard(
+        name=config.a2a_name,
+        description="AgentScope agent exposed by Meerkat",
+        version=config.a2a_version,
+        supported_interfaces=[
+            AgentInterface(
+                url=config.a2a_url,
+                protocol_binding="JSONRPC",
+                protocol_version="1.0",
+            )
+        ],
+        capabilities=AgentCapabilities(
+            streaming=True,
+            push_notifications=False,
+        ),
+        default_input_modes=["text/plain"],
+        default_output_modes=["text/plain"],
+        skills=[
+            AgentSkill(
+                id="chat",
+                name="Chat",
+                description="Send a text message to the agent",
+                tags=["chat"],
+            )
+        ],
+    )
+
+
+def install_a2a(app: FastAPI, config: MeerkatConfig) -> None:
+    """Mount the public agent card and authenticated A2A JSON-RPC routes."""
+    card = _agent_card(config)
+    store = _MeerkatTaskStore(
+        config.price_table_path.parent / "meerkat.sqlite"
+    )
+    context_builder = _CallerContextBuilder()
+    handler = DefaultRequestHandler(
+        agent_executor=MeerkatA2AExecutor(config),
+        task_store=store,
+        agent_card=card,
+        request_context_builder=SimpleRequestContextBuilder(),
+    )
+    add_a2a_routes_to_fastapi(
+        app,
+        agent_card_routes=create_agent_card_routes(card),
+        jsonrpc_routes=create_jsonrpc_routes(
+            handler,
+            rpc_url="/a2a",
+            context_builder=context_builder,
+        ),
+    )
