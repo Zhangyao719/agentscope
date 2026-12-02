@@ -141,8 +141,12 @@ class _MeerkatTaskStore(TaskStore):
             start + params.page_size if params.HasField("page_size") else None
         )
         page = tasks[start:end]
+        next_page_token = (
+            str(end) if end is not None and end < len(tasks) else ""
+        )
         return ListTasksResponse(
             tasks=page,
+            next_page_token=next_page_token,
             page_size=len(page),
             total_size=len(tasks),
         )

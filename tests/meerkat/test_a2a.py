@@ -1,6 +1,9 @@
 """Design-agent compatible A2A server contract."""
 
 import json
+import importlib
+import sys
+import builtins
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -63,6 +66,24 @@ def _send(client: TestClient, body: dict[str, object]) -> dict[str, object]:
     response = client.post("/a2a", json=body, headers=_headers())
     assert response.status_code == 200
     return response.json()
+
+
+def _list_tasks(
+    client: TestClient,
+    params: dict[str, object],
+) -> dict[str, object]:
+    response = client.post(
+        "/a2a",
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "ListTasks",
+            "params": params,
+        },
+        headers=_headers(),
+    )
+    assert response.status_code == 200
+    return response.json()["result"]
 
 
 def test_agent_card_is_public_and_has_design_agent_shape(tmp_path: Path):
@@ -196,6 +217,48 @@ def test_list_tasks_returns_only_current_caller_tasks(tmp_path: Path):
     result = response.json()["result"]
     assert result["tasks"]
     assert all(task["contextId"] == "context-1" for task in result["tasks"])
+
+
+def test_list_tasks_returns_usable_next_page_token(tmp_path: Path):
+    client = _client(tmp_path)
+    _send(client, _message("first"))
+    _send(client, _message("second"))
+
+    first = _list_tasks(client, {"pageSize": 1})
+    second = _list_tasks(
+        client,
+        {"pageSize": 1, "pageToken": first["nextPageToken"]},
+    )
+
+    assert len(first["tasks"]) == 1
+    assert first["nextPageToken"] == "1"
+    assert len(second["tasks"]) == 1
+    assert second["tasks"][0]["id"] != first["tasks"][0]["id"]
+    assert second["nextPageToken"] == ""
+
+
+def test_meerkat_app_import_does_not_require_a2a(monkeypatch):
+    monkeypatch.delitem(sys.modules, "meerkat.app")
+    monkeypatch.delitem(
+        sys.modules,
+        "meerkat.surfaces.design_agent_compat.a2a",
+    )
+    real_import = builtins.__import__
+
+    def import_without_a2a(
+        name: str,
+        globals_: object,
+        locals_: object,
+        fromlist: object,
+        level: int,
+    ) -> object:
+        if name == "a2a" or name.startswith("a2a."):
+            raise ImportError("a2a is not installed")
+        return real_import(name, globals_, locals_, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_a2a)
+
+    importlib.import_module("meerkat.app")
 
 
 def test_push_notifications_are_unsupported(tmp_path: Path):
