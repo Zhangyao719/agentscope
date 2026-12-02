@@ -5,6 +5,7 @@ from pathlib import Path
 from agentscope.event import ModelCallEndEvent
 from meerkat.surfaces.design_agent_compat.metadata import (
     PROGRESS_KEY,
+    PricedModelCallEvent,
     USAGE_KEY,
     ModelCall,
     UsageSummary,
@@ -13,9 +14,10 @@ from meerkat.surfaces.design_agent_compat.metadata import (
 )
 
 
-def _event() -> ModelCallEndEvent:
-    return ModelCallEndEvent(
+def _event(model_name: str = "qwen-plus") -> ModelCallEndEvent:
+    return PricedModelCallEvent(
         reply_id="reply",
+        model_name=model_name,
         input_tokens=1_000_000,
         output_tokens=500_000,
         cache_input_tokens=30,
@@ -25,7 +27,7 @@ def _event() -> ModelCallEndEvent:
 
 def _summary(path: Path, model_name: str = "qwen-plus") -> UsageSummary:
     return UsageSummary(
-        calls=(ModelCall.from_event(model_name, _event()),),
+        calls=(ModelCall.from_event(_event(model_name)),),
         price_table_path=path,
         cny_per_usd=6.0,
     )
@@ -44,7 +46,7 @@ def test_usage_metadata_matches_design_agent_contract(tmp_path: Path):
     assert metadata == {
         USAGE_KEY: {
             "estimatedUsd": 0.8,
-            "estimatedCny": 4.8,
+            "estimatedCny": 0.8 * 6.0,
             "cnyPerUsd": 6.0,
             "modelCalls": 1,
             "unpricedCalls": 0,
@@ -82,3 +84,37 @@ def test_missing_price_table_does_not_crash(tmp_path: Path):
 
     assert metadata[USAGE_KEY]["unpricedCalls"] == 1
     assert metadata[USAGE_KEY]["modelCalls"] == 1
+
+
+def test_estimated_cny_is_exact_usd_multiplication(tmp_path: Path):
+    price_path = tmp_path / "prices.toml"
+    price_path.write_text(
+        '[models."qwen-plus"]\n'
+        "input_usd_per_million = 0.1\n"
+        "output_usd_per_million = 0.2\n",
+        encoding="utf-8",
+    )
+    summary = UsageSummary(
+        calls=(
+            ModelCall.from_event(
+                PricedModelCallEvent(
+                    reply_id="reply",
+                    model_name="qwen-plus",
+                    input_tokens=1_000_000,
+                    output_tokens=1_000_000,
+                ),
+            ),
+        ),
+        price_table_path=price_path,
+        cny_per_usd=3.0,
+    )
+    usage = usage_metadata(summary)[USAGE_KEY]
+
+    assert usage["estimatedUsd"] == 0.1 + 0.2
+    assert usage["estimatedCny"] == (0.1 + 0.2) * 3.0
+
+
+def test_model_call_reads_model_name_from_event():
+    call = ModelCall.from_event(_event("qwen-plus"))
+
+    assert call.model_name == "qwen-plus"

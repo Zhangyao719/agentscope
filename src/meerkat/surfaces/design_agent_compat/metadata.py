@@ -12,6 +12,12 @@ USAGE_KEY = "urn:design-agent:a2a:usage:v1"
 PROGRESS_KEY = "urn:design-agent:a2a:progress:v1"
 
 
+class PricedModelCallEvent(ModelCallEndEvent):
+    """A model-call end event with the model name needed for pricing."""
+
+    model_name: str
+
+
 @dataclass(frozen=True)
 class ModelCall:
     """The model fields needed to price one model call."""
@@ -23,9 +29,9 @@ class ModelCall:
     cache_write_tokens: int
 
     @classmethod
-    def from_event(cls, model_name: str, event: ModelCallEndEvent) -> "ModelCall":
+    def from_event(cls, event: PricedModelCallEvent) -> "ModelCall":
         return cls(
-            model_name=model_name,
+            model_name=event.model_name,
             input_tokens=event.input_tokens,
             output_tokens=event.output_tokens,
             cache_read_tokens=event.cache_input_tokens,
@@ -38,7 +44,7 @@ class UsageSummary:
     """Model calls plus the instance-level pricing configuration."""
 
     calls: tuple[ModelCall, ...]
-    price_table_path: Path = Path("config/prices.toml")
+    price_table_path: Path
     cny_per_usd: float = 6.708
 
 
@@ -76,10 +82,7 @@ def usage_metadata(calls: UsageSummary) -> dict:
     return {
         USAGE_KEY: {
             "estimatedUsd": estimated_usd,
-            "estimatedCny": round(
-                estimated_usd * calls.cny_per_usd,
-                6,
-            ),
+            "estimatedCny": estimated_usd * calls.cny_per_usd,
             "cnyPerUsd": calls.cny_per_usd,
             "modelCalls": len(calls.calls),
             "unpricedCalls": unpriced_calls,
