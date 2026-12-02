@@ -263,3 +263,32 @@ def test_shutdown_deregisters_endpoint(tmp_path: Path) -> None:
         assert deleted[0].url.params["protocol"] == "a2a"
 
     asyncio.run(run())
+
+
+def test_malformed_json_deregistration_does_not_break_aclose(
+    tmp_path: Path,
+) -> None:
+    """Malformed deregistration JSON cannot escape normal shutdown."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/nacos/v3/auth/user/login":
+            return httpx.Response(
+                200,
+                json={"accessToken": "registry-token"},
+            )
+        assert request.method == "DELETE"
+        return httpx.Response(
+            200,
+            content=b"{",
+            headers={"Content-Type": "application/json"},
+        )
+
+    async def run() -> None:
+        registry = await _registry_with_transport(
+            _config(tmp_path),
+            handler,
+        )
+        registry.registered = True
+        await registry.aclose()
+
+    asyncio.run(run())

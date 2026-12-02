@@ -33,6 +33,14 @@ class NacosError(RuntimeError):
         super().__init__(f"Nacos request failed (code {code})")
 
 
+def _response_json(response: httpx.Response) -> Any:
+    """Decode JSON without exposing provider parser errors to shutdown."""
+    try:
+        return response.json()
+    except ValueError as error:
+        raise NacosError(response.status_code) from error
+
+
 def _public_base(url: str) -> str:
     parsed = urlsplit(url)
     if parsed.scheme not in {"http", "https"}:
@@ -79,7 +87,7 @@ class NacosRegistry:
             )
             if response.status_code != 200:
                 raise NacosError(response.status_code)
-            data = response.json()
+            data = _response_json(response)
             if not data.get("accessToken"):
                 raise NacosError(int(data.get("code", -1)))
             self.token = data["accessToken"]
@@ -111,7 +119,7 @@ class NacosRegistry:
                 },
             )
             body = (
-                response.json()
+                _response_json(response)
                 if "json" in response.headers.get("content-type", "")
                 else {}
             )
