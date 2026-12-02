@@ -377,3 +377,28 @@ Meerkat 为每个 `(thread_id, owner)` 在实例目录下创建一个 advisory l
 
 - 锁文件由操作系统在进程退出或崩溃时释放。
 - AgentScope `ChatService` 内部的 message bus session 锁继续保留。
+
+---
+
+## ADR-014：AgentScope 使用统一内部运行用户
+
+### 决策
+
+Meerkat 定义 `AGENTSCOPE_USER_ID = "meerkat"`，所有 AgentScope
+agent/session/message/chat/credential 调用都使用该内部用户。外部 caller
+只作为 MeerkatStore、A2A task 和 thread workspace 的归属键。
+
+### 原因
+
+- model credential 存储在内部用户下，才能被同一运行用户的
+  `ChatService.run()` 解析。
+- 外部 caller 是兼容层身份，不应要求 AgentScope 为每个 caller 复制一份
+  agent/credential。
+- 归属隔离仍在 MeerkatStore 中完成，不依赖 AgentScope user id。
+
+### 后果
+
+- 不同 caller 可以共享同一个内部 AgentScope agent，但彼此的 thread/task/
+  文件仍由 MeerkatStore 隔离。
+- prompt/model 应用到内部用户下的 agent/session。
+- credential 与 session `chat_model_config` 的 user id 保持一致。

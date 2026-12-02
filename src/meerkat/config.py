@@ -4,6 +4,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+AGENTSCOPE_USER_ID = "meerkat"
+
+
 @dataclass(frozen=True)
 class MeerkatConfig:
     """Configuration for Meerkat compatibility surfaces."""

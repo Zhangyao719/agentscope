@@ -13,6 +13,7 @@ from agentscope.app.storage import AgentData, AgentRecord
 from agentscope.message import AssistantMsg
 from agentscope.types import ReplyFinishedReason
 from meerkat import MeerkatConfig, create_meerkat_app
+from meerkat.config import AGENTSCOPE_USER_ID
 
 ALICE = {"Authorization": "Bearer caller-token"}
 BOB = {"Authorization": "Bearer bob-token"}
@@ -37,14 +38,11 @@ def _config(tmp_path: Path) -> MeerkatConfig:
 class _Storage:
     def __init__(self) -> None:
         agent = AgentRecord(
-            user_id="alice",
+            user_id=AGENTSCOPE_USER_ID,
             id="agent-1",
             data=AgentData(id="agent-1", name="Agent"),
         )
-        self.agents = {
-            "alice": [agent],
-            "bob": [agent.model_copy(update={"user_id": "bob"})],
-        }
+        self.agents = {AGENTSCOPE_USER_ID: [agent]}
         self.sessions = {}
         self.messages = {}
         self.credentials = {}
@@ -85,6 +83,9 @@ class _Storage:
         )
         return credential_data.id
 
+    async def get_credential(self, user_id: str, credential_id: str):
+        return self.credentials.get((user_id, credential_id))
+
     async def get_session(
         self,
         owner: str,
@@ -110,6 +111,7 @@ class _ChatService:
         self.storage = storage
         self.config = config
         self.calls = []
+        self.resolved_credentials = []
 
     async def run(
         self,
@@ -119,12 +121,21 @@ class _ChatService:
         input_msg: object,
     ) -> None:
         self.calls.append((user_id, session_id, agent_id, input_msg))
+        session = self.storage.sessions[(user_id, agent_id, session_id)]
+        model = session.config.chat_model_config
+        if model is not None:
+            credential = await self.storage.get_credential(
+                user_id,
+                model.credential_id,
+            )
+            if credential is None:
+                raise RuntimeError("model credential is not resolvable")
+            self.resolved_credentials.append((user_id, model.credential_id))
         reply = AssistantMsg(
             name="agent",
             content="real reply",
             finished_reason=ReplyFinishedReason.COMPLETED,
         )
-        session = self.storage.sessions[(user_id, agent_id, session_id)]
         session.state.context.append(reply)
         session.state.reply_id = reply.id
         await self.storage.upsert_message(user_id, session_id, reply)
@@ -132,7 +143,7 @@ class _ChatService:
         files = (
             self.config.price_table_path.parent
             / "meerkat-threads"
-            / user_id
+            / "alice"
             / "thread-1"
             / "workspace"
             / "files"
@@ -211,12 +222,12 @@ def test_post_message_creates_thread_and_returns_design_agent_shape(
         "working": False,
     }
     assert chat.calls
-    owner, session_id, agent_id, message = chat.calls[0]
-    assert owner == "alice"
+    runtime_user_id, session_id, agent_id, message = chat.calls[0]
+    assert runtime_user_id == AGENTSCOPE_USER_ID
     assert agent_id == "agent-1"
     assert message.role == "user"
     assert message.get_text_content() == "hello"
-    assert (owner, agent_id, session_id) in storage.sessions
+    assert (runtime_user_id, agent_id, session_id) in storage.sessions
 
 
 def test_customizations_apply_on_new_app_instance(tmp_path: Path):
@@ -244,7 +255,7 @@ def test_customizations_apply_on_new_app_instance(tmp_path: Path):
     )
 
     assert response.status_code == 200
-    agent = storage.agents["alice"][0]
+    agent = storage.agents[AGENTSCOPE_USER_ID][0]
     assert agent.data.system_prompt == "Answer carefully."
     session = next(iter(storage.sessions.values()))
     model = session.config.chat_model_config
@@ -252,6 +263,9 @@ def test_customizations_apply_on_new_app_instance(tmp_path: Path):
     assert model.model == "qwen-plus"
     assert model.type == "openai_credential"
     assert model.credential_id == "meerkat-model"
+    assert chat.resolved_credentials == [
+        (AGENTSCOPE_USER_ID, "meerkat-model")
+    ]
 
 
 def test_file_lock_serializes_same_thread_across_app_instances(tmp_path: Path):

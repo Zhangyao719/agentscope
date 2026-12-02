@@ -52,7 +52,7 @@ from google.protobuf.json_format import MessageToDict, ParseDict
 from pydantic import Field, TypeAdapter
 from starlette.requests import Request
 
-from meerkat.config import MeerkatConfig
+from meerkat.config import AGENTSCOPE_USER_ID, MeerkatConfig
 from meerkat.surfaces.design_agent_compat.auth import verify_caller_token
 from meerkat.surfaces.design_agent_compat.metadata import (
     ModelCall,
@@ -334,34 +334,38 @@ class MeerkatA2AExecutor(AgentExecutor):
                     else []
                 )
                 cursor = before[-1][0] if before else None
-                agent_id = await self._app.state.storage.list_agents(owner)
+                agent_id = await self._app.state.storage.list_agents(
+                    AGENTSCOPE_USER_ID,
+                )
                 if len(agent_id) != 1:
                     raise RuntimeError("Meerkat requires one agent")
                 await apply_customizations(
                     self._app,
                     self._config,
-                    owner,
                     agent_id[0].id,
                     record.session_id,
                 )
                 await self._app.state.chat_service.run(
-                    user_id=owner,
+                    user_id=AGENTSCOPE_USER_ID,
                     session_id=record.session_id,
                     agent_id=agent_id[0].id,
-                    input_msg=UserMsg(name=owner, content=text),
+                    input_msg=UserMsg(
+                        name=AGENTSCOPE_USER_ID,
+                        content=text,
+                    ),
                 )
                 events = await self._events_since(
                     record.session_id,
                     cursor,
                 )
                 session = await self._app.state.storage.get_session(
-                    owner,
+                    AGENTSCOPE_USER_ID,
                     agent_id[0].id,
                     record.session_id,
                 )
                 reply = (
                     await self._app.state.storage.get_message(
-                        owner,
+                        AGENTSCOPE_USER_ID,
                         record.session_id,
                         session.state.reply_id,
                     )

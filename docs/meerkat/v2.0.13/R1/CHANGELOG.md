@@ -9,6 +9,7 @@
 - customizations 在实例目录中持久化 prompt、MCP TOML、model 配置和 skill ZIP。
 - prompt 在每次 chat run 前写回 AgentScope agent 的 `system_prompt`。
 - model/credential id 在每次 chat run 前写回 session 的 `chat_model_config`。
+- AgentScope storage/session/chat/credential 统一使用内部 `AGENTSCOPE_USER_ID = "meerkat"`；外部 caller 仅用于 MeerkatStore/task/thread 隔离。
 - 同 thread 使用 Windows `msvcrt` / Unix `fcntl` advisory file lock，HTTP 和 A2A 共用。
 - model `api_key` 存入 AgentScope credential storage；实例配置只保存 credential id。
 - 附件重名返回 409，避免静默覆盖。

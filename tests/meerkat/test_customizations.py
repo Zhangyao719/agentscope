@@ -12,6 +12,7 @@ from httpx import ASGITransport, AsyncClient
 import json
 
 from meerkat import MeerkatConfig, create_meerkat_app
+from meerkat.config import AGENTSCOPE_USER_ID
 from meerkat.surfaces.design_agent_compat import customizations
 
 MANAGEMENT = {"Authorization": "Bearer management-token"}
@@ -143,6 +144,9 @@ def test_customizations_survive_new_app_instance(tmp_path: Path):
     assert "secret-api-key" not in json.dumps(
         list(storage.credentials.values())
     )
+    assert list(storage.credentials) == [
+        (AGENTSCOPE_USER_ID, "meerkat-model")
+    ]
     assert (tmp_path / "customizations" / "skills" / "my-skill.zip").is_file()
 
 

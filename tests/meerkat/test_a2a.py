@@ -17,6 +17,7 @@ from agentscope.types import ReplyFinishedReason
 from types import SimpleNamespace
 from uuid import uuid4
 from meerkat import MeerkatConfig, create_meerkat_app
+from meerkat.config import AGENTSCOPE_USER_ID
 from meerkat.surfaces.design_agent_compat.metadata import (
     PROGRESS_KEY,
     USAGE_KEY,
@@ -29,7 +30,7 @@ def _config(tmp_path: Path) -> MeerkatConfig:
         a2a_name="meerkat",
         a2a_version="0.0.1",
         a2a_url="http://127.0.0.1:8000",
-        caller_tokens={"alice": "caller-token"},
+        caller_tokens={"alice": "caller-token", "bob": "bob-token"},
         management_token=None,
         nacos_url=None,
         nacos_namespace="",
@@ -42,7 +43,9 @@ def _config(tmp_path: Path) -> MeerkatConfig:
 
 class _Storage:
     def __init__(self) -> None:
-        self.agents = {"alice": [SimpleNamespace(id="agent-1")]}
+        self.agents = {
+            AGENTSCOPE_USER_ID: [SimpleNamespace(id="agent-1")]
+        }
         self.sessions = {}
         self.messages = {}
 
@@ -155,10 +158,10 @@ def _client(tmp_path: Path) -> TestClient:
     return TestClient(app)
 
 
-def _headers() -> dict[str, str]:
+def _headers(token: str = "caller-token") -> dict[str, str]:
     return {
         "A2A-Version": "1.0",
-        "Authorization": "Bearer caller-token",
+        "Authorization": f"Bearer {token}",
     }
 
 
@@ -313,8 +316,19 @@ def test_task_persists_and_is_owner_scoped(tmp_path: Path):
         },
         headers=_headers(),
     )
+    other_owner = reloaded.post(
+        "/a2a",
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "GetTask",
+            "params": {"id": task_id},
+        },
+        headers={"A2A-Version": "1.0", "Authorization": "Bearer bob-token"},
+    )
 
     assert response.json()["result"]["id"] == task_id
+    assert "result" not in other_owner.json()
 
 
 def test_list_tasks_returns_only_current_caller_tasks(tmp_path: Path):
@@ -449,10 +463,10 @@ def test_a2a_calls_chat_service_and_reports_real_usage(tmp_path: Path):
     result = _send(client, _message())
 
     assert chat.calls
-    owner, session_id, agent_id, message = chat.calls[0]
-    assert owner == "alice"
+    runtime_user_id, session_id, agent_id, message = chat.calls[0]
+    assert runtime_user_id == AGENTSCOPE_USER_ID
     assert message.get_text_content() == "hello"
-    assert (owner, agent_id, session_id) in storage.sessions
+    assert (runtime_user_id, agent_id, session_id) in storage.sessions
     task = result["result"]["task"]
     assert task["status"]["message"]["parts"] == [{"text": "real a2a reply"}]
     assert any(

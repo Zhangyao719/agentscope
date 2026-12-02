@@ -23,7 +23,7 @@ from fastapi import (
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from meerkat.config import MeerkatConfig
+from meerkat.config import AGENTSCOPE_USER_ID, MeerkatConfig
 from meerkat.surfaces.design_agent_compat.locks import thread_lock
 from meerkat.surfaces.design_agent_compat.auth import verify_caller_token
 from meerkat.surfaces.design_agent_compat.store import MeerkatStore
@@ -97,8 +97,8 @@ def _attachments_dir(
     return _workspace(config, owner, thread_id) / "attachments"
 
 
-async def _agent_id(app: FastAPI, owner: str) -> str:
-    agents = await app.state.storage.list_agents(owner)
+async def _agent_id(app: FastAPI) -> str:
+    agents = await app.state.storage.list_agents(AGENTSCOPE_USER_ID)
     if len(agents) != 1:
         raise HTTPException(
             status_code=503,
@@ -163,10 +163,10 @@ async def ensure_thread(
             raise HTTPException(status_code=404, detail="no such thread")
         return record
 
-    agent_id = await _agent_id(app, owner)
+    agent_id = await _agent_id(app)
     session_id = f"meerkat-{uuid.uuid4().hex}"
     session = await app.state.storage.upsert_session(
-        user_id=owner,
+        user_id=AGENTSCOPE_USER_ID,
         agent_id=agent_id,
         config=SessionConfig(
             workspace_id=f"meerkat-{uuid.uuid4().hex}",
@@ -181,7 +181,6 @@ async def ensure_thread(
 async def apply_customizations(
     app: FastAPI,
     config: MeerkatConfig,
-    owner: str,
     agent_id: str,
     session_id: str,
 ) -> None:
@@ -189,13 +188,13 @@ async def apply_customizations(
     folder = config.price_table_path.parent / "customizations"
     prompt_path = folder / "prompt.txt"
     if prompt_path.exists():
-        agents = await app.state.storage.list_agents(owner)
+        agents = await app.state.storage.list_agents(AGENTSCOPE_USER_ID)
         agent = agents[0]
         data = agent.data.model_copy(
             update={"system_prompt": prompt_path.read_text(encoding="utf-8")},
         )
         await app.state.storage.upsert_agent(
-            owner,
+            AGENTSCOPE_USER_ID,
             agent.model_copy(update={"data": data}),
         )
 
@@ -206,7 +205,7 @@ async def apply_customizations(
     if not settings.get("model") or not settings.get("credential_id"):
         return
     session = await app.state.storage.get_session(
-        owner,
+        AGENTSCOPE_USER_ID,
         agent_id,
         session_id,
     )
@@ -223,7 +222,7 @@ async def apply_customizations(
         },
     )
     await app.state.storage.upsert_session(
-        user_id=owner,
+        user_id=AGENTSCOPE_USER_ID,
         agent_id=agent_id,
         config=updated,
         state=session.state,
@@ -304,16 +303,15 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
                     owner,
                     create=True,
                 )
-                agent_id = await _agent_id(request.app, owner)
+                agent_id = await _agent_id(request.app)
                 await apply_customizations(
                     request.app,
                     config,
-                    owner,
                     agent_id,
                     record.session_id,
                 )
                 session = await request.app.state.storage.get_session(
-                    owner,
+                    AGENTSCOPE_USER_ID,
                     agent_id,
                     record.session_id,
                 )
@@ -323,18 +321,21 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
                         detail="Thread has no AgentScope session",
                     )
                 await request.app.state.chat_service.run(
-                    user_id=owner,
+                    user_id=AGENTSCOPE_USER_ID,
                     session_id=record.session_id,
                     agent_id=agent_id,
-                    input_msg=UserMsg(name=owner, content=body.text),
+                    input_msg=UserMsg(
+                        name=AGENTSCOPE_USER_ID,
+                        content=body.text,
+                    ),
                 )
                 session = await request.app.state.storage.get_session(
-                    owner,
+                    AGENTSCOPE_USER_ID,
                     agent_id,
                     record.session_id,
                 )
                 reply = await request.app.state.storage.get_message(
-                    owner,
+                    AGENTSCOPE_USER_ID,
                     record.session_id,
                     session.state.reply_id,
                 )
@@ -348,7 +349,7 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
                     )
                 status = (
                     await request.app.state.session_service.get_session_status(
-                        owner,
+                        AGENTSCOPE_USER_ID,
                         agent_id,
                         record.session_id,
                     )
@@ -377,9 +378,9 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
                 owner,
                 create=False,
             )
-        agent_id = await _agent_id(request.app, owner)
+        agent_id = await _agent_id(request.app)
         session = await request.app.state.storage.get_session(
-            owner,
+            AGENTSCOPE_USER_ID,
             agent_id,
             record.session_id,
         )

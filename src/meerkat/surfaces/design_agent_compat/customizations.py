@@ -25,7 +25,7 @@ from fastapi import (
 from pydantic import BaseModel, Field
 from pydantic import SecretStr
 
-from meerkat.config import MeerkatConfig
+from meerkat.config import AGENTSCOPE_USER_ID, MeerkatConfig
 from meerkat.surfaces.design_agent_compat.auth import verify_management_token
 
 SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -216,7 +216,7 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
     ) -> CustomizationUpdate:
         async with _customization_lock(request.app):
             credential_id = await request.app.state.storage.upsert_credential(
-                user_id="meerkat",
+                user_id=AGENTSCOPE_USER_ID,
                 credential_data=OpenAICredential(
                     id="meerkat-model",
                     name="Meerkat model",

@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from agentscope.message import AssistantMsg
 from agentscope.types import ReplyFinishedReason
 from meerkat import MeerkatConfig, create_meerkat_app
+from meerkat.config import AGENTSCOPE_USER_ID
 
 ALICE = {"Authorization": "Bearer alice-token"}
 BOB = {"Authorization": "Bearer bob-token"}
@@ -165,8 +166,7 @@ def test_a2a_streaming_carries_usage_and_progress_metadata(
 class _Storage:
     def __init__(self) -> None:
         self.agents: dict[str, list[SimpleNamespace]] = {
-            "alice": [SimpleNamespace(id="agent-1")],
-            "bob": [SimpleNamespace(id="agent-1")],
+            AGENTSCOPE_USER_ID: [SimpleNamespace(id="agent-1")],
         }
         self.sessions: dict[tuple[str, str, str], SimpleNamespace] = {}
         self.messages: dict[tuple[str, str, str], AssistantMsg] = {}
