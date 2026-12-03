@@ -17,6 +17,13 @@ from meerkat.surfaces.design_agent_compat.runtime_mounting import (
     mount_skills,
     parse_mcp_config,
 )
+import test_a2a
+import test_threads
+from meerkat.config import AGENTSCOPE_USER_ID
+from meerkat.surfaces.design_agent_compat import a2a as a2a_surface
+from meerkat.surfaces.design_agent_compat import threads as threads_surface
+
+from fastapi.testclient import TestClient
 
 
 def test_parse_mcp_config_maps_http_sse_and_stdio() -> None:
@@ -233,4 +240,161 @@ def test_mount_skills_installs_new_customization_zips(
     ] == [
         (first, "zip", "first-skill", "agent"),
         (second, "zip", "second-skill", "agent"),
+    ]
+
+
+class RuntimeRecordingWorkspace:
+    """Record mounting calls while satisfying the workspace boundary."""
+
+    def __init__(self, events: list) -> None:
+        self.events = events
+
+    async def list_mcps(
+        self,
+        *,
+        agent_id: str,
+        session_id: str,
+    ) -> list[MCPClient]:
+        self.events.append(("list_mcps", agent_id, session_id))
+        return []
+
+    async def add_mcp(
+        self,
+        client: MCPClient,
+        *,
+        agent_id: str,
+        session_id: str,
+    ) -> MCPClient:
+        self.events.append(("add_mcp", client.name, agent_id, session_id))
+        return client
+
+    async def list_skills(self, *, agent_id: str) -> list[Skill]:
+        self.events.append(("list_skills", agent_id))
+        return []
+
+
+class RuntimeRecordingService:
+    """Record workspace resolution and skill installation."""
+
+    def __init__(self, workspace: RuntimeRecordingWorkspace) -> None:
+        self.workspace = workspace
+
+    async def resolve(
+        self,
+        user_id: str,
+        agent_id: str,
+        session_id: str,
+    ) -> RuntimeRecordingWorkspace:
+        self.workspace.events.append(
+            ("resolve", user_id, agent_id, session_id),
+        )
+        return self.workspace
+
+    async def install_skill(
+        self,
+        workspace: RuntimeRecordingWorkspace,
+        stream: AsyncIterator[bytes],
+        archive_format: str,
+        name: str,
+        *,
+        agent_id: str,
+    ) -> None:
+        async for _chunk in stream:
+            pass
+        self.workspace.events.append(
+            ("install_skill", archive_format, name, agent_id),
+        )
+
+
+def _write_runtime_customizations(config: MeerkatConfig) -> None:
+    folder = config.price_table_path.parent / "customizations"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "mcp.toml").write_text(
+        """
+        [servers.remote]
+        transport = "http"
+        url = "https://example.com/mcp"
+        """,
+        encoding="utf-8",
+    )
+    _write_skill_zip(folder / "skills", "runtime-skill")
+
+
+def _record_run(chat: object, events: list) -> None:
+    original = chat.run
+
+    async def run(*args: object, **kwargs: object) -> None:
+        events.append("run")
+        await original(*args, **kwargs)
+
+    chat.run = run
+
+
+def test_http_thread_mounts_runtime_before_chat_service_run(
+    tmp_path: Path,
+) -> None:
+    client, _storage, chat = test_threads._client(tmp_path)
+    config = client.app.state.meerkat_config
+    _write_runtime_customizations(config)
+    events: list = []
+    client.app.state.workspace_service = RuntimeRecordingService(
+        RuntimeRecordingWorkspace(events),
+    )
+    _record_run(chat, events)
+
+    assert threads_surface.mount_runtime is a2a_surface.mount_runtime
+    response = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=test_threads.ALICE,
+    )
+
+    assert response.status_code == 200
+    session_id = chat.calls[0][1]
+    assert events == [
+        (
+            "resolve",
+            AGENTSCOPE_USER_ID,
+            "agent-1",
+            session_id,
+        ),
+        ("list_mcps", "agent-1", session_id),
+        ("add_mcp", "remote", "agent-1", session_id),
+        ("list_skills", "agent-1"),
+        ("install_skill", "zip", "runtime-skill", "agent-1"),
+        "run",
+    ]
+
+
+def test_a2a_mounts_runtime_before_chat_service_run(
+    tmp_path: Path,
+) -> None:
+    app, _storage, chat = test_a2a._app(tmp_path)
+    config = app.state.meerkat_config
+    _write_runtime_customizations(config)
+    events: list = []
+    app.state.workspace_service = RuntimeRecordingService(
+        RuntimeRecordingWorkspace(events),
+    )
+    _record_run(chat, events)
+
+    assert threads_surface.mount_runtime is a2a_surface.mount_runtime
+    result = test_a2a._send(TestClient(app), test_a2a._message())
+
+    session_id = chat.calls[0][1]
+    assert (
+        result["result"]["task"]["status"]["state"] == "TASK_STATE_COMPLETED"
+    )
+    assert events == [
+        (
+            "resolve",
+            AGENTSCOPE_USER_ID,
+            "agent-1",
+            session_id,
+        ),
+        ("list_mcps", "agent-1", session_id),
+        ("add_mcp", "remote", "agent-1", session_id),
+        ("list_skills", "agent-1"),
+        ("install_skill", "zip", "runtime-skill", "agent-1"),
+        "run",
     ]

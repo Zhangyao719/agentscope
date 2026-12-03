@@ -7,6 +7,7 @@ from pathlib import Path
 
 import aiofiles
 from agentscope.app._service import WorkspaceService
+from fastapi import FastAPI
 
 from agentscope.mcp import (
     HttpMCPConfig,
@@ -14,7 +15,7 @@ from agentscope.mcp import (
     StdioMCPConfig,
 )
 from agentscope.workspace import WorkspaceBase
-from meerkat.config import MeerkatConfig
+from meerkat.config import AGENTSCOPE_USER_ID, MeerkatConfig
 
 
 def parse_mcp_config(text: str) -> list[MCPClient]:
@@ -104,3 +105,36 @@ async def mount_skills(
             name,
             agent_id=agent_id,
         )
+
+
+async def mount_runtime(
+    app: FastAPI,
+    config: MeerkatConfig,
+    *,
+    agent_id: str,
+    session_id: str,
+) -> None:
+    """Mount persisted MCPs and skills for one chat run."""
+    mcp_path = config.price_table_path.parent / "customizations" / "mcp.toml"
+    clients = (
+        parse_mcp_config(mcp_path.read_text(encoding="utf-8"))
+        if mcp_path.exists()
+        else []
+    )
+    workspace = await app.state.workspace_service.resolve(
+        AGENTSCOPE_USER_ID,
+        agent_id,
+        session_id,
+    )
+    await mount_mcps(
+        workspace,
+        clients,
+        agent_id=agent_id,
+        session_id=session_id,
+    )
+    await mount_skills(
+        app.state.workspace_service,
+        workspace,
+        config,
+        agent_id=agent_id,
+    )

@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Design-agent compatible A2A 1.0 server."""
 
 import hashlib
@@ -66,6 +67,7 @@ from meerkat.surfaces.design_agent_compat.store import (
     TaskRecord,
 )
 from meerkat.surfaces.design_agent_compat.locks import thread_lock
+from meerkat.surfaces.design_agent_compat.runtime_mounting import mount_runtime
 from meerkat.surfaces.design_agent_compat.threads import (
     apply_customizations,
     ensure_thread,
@@ -113,7 +115,7 @@ class _MeerkatTaskStore(TaskStore):
                         task,
                         preserving_proto_field_name=False,
                     ),
-                )
+                ),
             )
         finally:
             store._db.close()  # noqa: SLF001
@@ -217,15 +219,15 @@ class MeerkatA2AExecutor(AgentExecutor):
                             cache_creation_input_tokens=(
                                 event.cache_creation_input_tokens
                             ),
-                        )
-                    )
+                        ),
+                    ),
                 )
         return usage_metadata(
             UsageSummary(
                 calls=tuple(calls),
                 price_table_path=self._config.price_table_path,
                 cny_per_usd=self._config.cny_per_usd,
-            )
+            ),
         )
 
     def _metadata(
@@ -250,7 +252,11 @@ class MeerkatA2AExecutor(AgentExecutor):
             time.monotonic() - started,
         )
 
-    async def _events_since(self, session_id: str, cursor: str | None):
+    async def _events_since(
+        self,
+        session_id: str,
+        cursor: str | None,
+    ) -> tuple[AgentEvent, ...]:
         bus = getattr(self._app.state, "message_bus", None)
         if bus is None:
             return ()
@@ -278,7 +284,7 @@ class MeerkatA2AExecutor(AgentExecutor):
             )
         ):
             raise InvalidParamsError(
-                message="Only ROLE_USER text parts are accepted"
+                message="Only ROLE_USER text parts are accepted",
             )
 
         text = context.get_user_input()
@@ -297,7 +303,7 @@ class MeerkatA2AExecutor(AgentExecutor):
                 id=context.task_id,
                 context_id=context.context_id,
                 status=TaskStatus(state=TaskState.TASK_STATE_SUBMITTED),
-            )
+            ),
         )
         updater = TaskUpdater(
             event_queue=event_queue,
@@ -309,7 +315,7 @@ class MeerkatA2AExecutor(AgentExecutor):
             metadata=self._metadata("running", started),
         )
         store = MeerkatStore(
-            self._config.price_table_path.parent / "meerkat.sqlite"
+            self._config.price_table_path.parent / "meerkat.sqlite",
         )
         try:
             async with thread_lock(
@@ -344,6 +350,12 @@ class MeerkatA2AExecutor(AgentExecutor):
                     self._config,
                     agent_id[0].id,
                     record.session_id,
+                )
+                await mount_runtime(
+                    self._app,
+                    self._config,
+                    agent_id=agent_id[0].id,
+                    session_id=record.session_id,
                 )
                 await self._app.state.chat_service.run(
                     user_id=AGENTSCOPE_USER_ID,
@@ -418,7 +430,7 @@ def _agent_card(config: MeerkatConfig) -> AgentCard:
                 url=config.a2a_url,
                 protocol_binding="JSONRPC",
                 protocol_version="1.0",
-            )
+            ),
         ],
         capabilities=AgentCapabilities(
             streaming=True,
@@ -432,7 +444,7 @@ def _agent_card(config: MeerkatConfig) -> AgentCard:
                 name="Chat",
                 description="Send a text message to the agent",
                 tags=["chat"],
-            )
+            ),
         ],
     )
 
@@ -441,7 +453,7 @@ def install_a2a(app: FastAPI, config: MeerkatConfig) -> None:
     """Mount the public agent card and authenticated A2A JSON-RPC routes."""
     card = _agent_card(config)
     store = _MeerkatTaskStore(
-        config.price_table_path.parent / "meerkat.sqlite"
+        config.price_table_path.parent / "meerkat.sqlite",
     )
     context_builder = _CallerContextBuilder()
     handler = DefaultRequestHandler(

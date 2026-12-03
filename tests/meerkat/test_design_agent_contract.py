@@ -51,6 +51,7 @@ def _client(tmp_path: Path) -> TestClient:
     app.state.storage = storage
     app.state.chat_service = _ChatService(storage)
     app.state.session_service = _SessionService()
+    app.state.workspace_service = _WorkspaceService()
     return TestClient(create_meerkat_app(app, _config(tmp_path)))
 
 
@@ -247,12 +248,30 @@ class _SessionService:
         return "idle"
 
 
+class _Workspace:
+    async def list_mcps(self, *_args: object, **_kwargs: object) -> list:
+        return []
+
+    async def list_skills(self, *_args: object, **_kwargs: object) -> list:
+        return []
+
+
+class _WorkspaceService:
+    async def resolve(
+        self,
+        *_args: object,
+        **_kwargs: object,
+    ) -> _Workspace:
+        return _Workspace()
+
+
 def _thread_client(tmp_path: Path) -> TestClient:
     storage = _Storage()
     app = FastAPI()
     app.state.storage = storage
     app.state.chat_service = _ChatService(storage)
     app.state.session_service = _SessionService()
+    app.state.workspace_service = _WorkspaceService()
     return TestClient(create_meerkat_app(app, _config(tmp_path)))
 
 

@@ -1,9 +1,11 @@
+# -*- coding: utf-8 -*-
 """Design-agent compatible HTTP thread API."""
 
 import hashlib
 import json
 import re
 import uuid
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
@@ -26,6 +28,7 @@ from pydantic import BaseModel, Field
 from meerkat.config import AGENTSCOPE_USER_ID, MeerkatConfig
 from meerkat.surfaces.design_agent_compat.locks import thread_lock
 from meerkat.surfaces.design_agent_compat.auth import verify_caller_token
+from meerkat.surfaces.design_agent_compat.runtime_mounting import mount_runtime
 from meerkat.surfaces.design_agent_compat.store import MeerkatStore
 
 THREAD_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
@@ -108,7 +111,7 @@ async def _agent_id(app: FastAPI) -> str:
 
 
 @asynccontextmanager
-async def _store(request: Request):
+async def _store(request: Request) -> AsyncIterator[MeerkatStore]:
     store = MeerkatStore(request.app.state.meerkat_store_path)
     try:
         yield store
@@ -121,7 +124,7 @@ async def _thread_lock(
     request: Request,
     thread_id: str,
     owner: str,
-):
+) -> AsyncIterator[None]:
     async with thread_lock(
         request.app.state.meerkat_config.price_table_path.parent,
         owner,
@@ -310,6 +313,12 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
                     agent_id,
                     record.session_id,
                 )
+                await mount_runtime(
+                    request.app,
+                    config,
+                    agent_id=agent_id,
+                    session_id=record.session_id,
+                )
                 session = await request.app.state.storage.get_session(
                     AGENTSCOPE_USER_ID,
                     agent_id,
@@ -459,7 +468,8 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
             path.relative_to(folder)
         except ValueError as exc:
             raise HTTPException(
-                status_code=404, detail="no such file"
+                status_code=404,
+                detail="no such file",
             ) from exc
         if not path.is_file():
             raise HTTPException(status_code=404, detail="no such file")

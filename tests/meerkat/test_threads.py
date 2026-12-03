@@ -177,6 +177,23 @@ class _SessionService:
         return "idle"
 
 
+class _Workspace:
+    async def list_mcps(self, *_args: object, **_kwargs: object) -> list:
+        return []
+
+    async def list_skills(self, *_args: object, **_kwargs: object) -> list:
+        return []
+
+
+class _WorkspaceService:
+    async def resolve(
+        self,
+        *_args: object,
+        **_kwargs: object,
+    ) -> _Workspace:
+        return _Workspace()
+
+
 def _make_app(
     tmp_path: Path,
     storage: _Storage,
@@ -186,6 +203,7 @@ def _make_app(
     app.state.storage = storage
     app.state.chat_service = chat
     app.state.session_service = _SessionService()
+    app.state.workspace_service = _WorkspaceService()
     create_meerkat_app(app, _config(tmp_path))
     return app
 
