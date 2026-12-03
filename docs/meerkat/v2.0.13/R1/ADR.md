@@ -356,6 +356,8 @@ prompt、MCP TOML、model 配置和 skill ZIP 保存在
 - `api_key` 不进入 HTTP 响应、`app.state` 或 model 配置文件。
 - prompt/model 在每次 chat run 前写回 AgentScope agent/session 配置。
 - MCP/skill 文件仅持久化与展示，运行时挂载留待后续版本。
+  - 备注：此边界已被 ADR-011 与 MCP / Skills runtime mounting follow-up
+    取代；ADR-012 仅保留原始持久化决策历史。
 
 ---
 

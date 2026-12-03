@@ -309,8 +309,8 @@ class _RuntimeWorkspace:
 class _RuntimeWorkspaceService:
     """Minimal workspace service that records installs."""
 
-    def __init__(self, workspace: _RuntimeWorkspace) -> None:
-        self.workspace = workspace
+    def __init__(self) -> None:
+        self.workspaces: dict[tuple[str, str], _RuntimeWorkspace] = {}
 
     async def resolve(
         self,
@@ -318,10 +318,13 @@ class _RuntimeWorkspaceService:
         agent_id: str,
         session_id: str,
     ) -> _RuntimeWorkspace:
-        self.workspace.events.append(
+        key = (agent_id, session_id)
+        if key not in self.workspaces:
+            self.workspaces[key] = _RuntimeWorkspace()
+        self.workspaces[key].events.append(
             ("resolve", user_id, agent_id, session_id),
         )
-        return self.workspace
+        return self.workspaces[key]
 
     async def install_skill(
         self,
@@ -515,8 +518,8 @@ def test_runtime_mounting_persists_across_new_sessions(
     tmp_path: Path,
 ) -> None:
     client = _client(tmp_path)
-    workspace = _RuntimeWorkspace()
-    client.app.state.workspace_service = _RuntimeWorkspaceService(workspace)
+    service = _RuntimeWorkspaceService()
+    client.app.state.workspace_service = service
     mcp = client.put(
         "/api/customizations/mcp",
         json={"text": MCP_TOML},
@@ -538,14 +541,19 @@ def test_runtime_mounting_persists_across_new_sessions(
     assert skill.status_code == 200
     assert thread.status_code == 200
     assert a2a["result"]["task"]["status"]["state"] == ("TASK_STATE_COMPLETED")
-    assert len(workspace.mcps) == 2
-    assert all(
-        any(mcp_client.name == "remote" for mcp_client in mounted)
-        for mounted in workspace.mcps.values()
-    )
-    assert [installed.name for installed in workspace.skills] == [
-        "contract-skill",
-    ]
+    assert len(service.workspaces) == 2
+    for workspace in service.workspaces.values():
+        mounted_mcps = [
+            mcp_client
+            for mounted in workspace.mcps.values()
+            for mcp_client in mounted
+        ]
+        assert [mcp_client.name for mcp_client in mounted_mcps] == [
+            "remote",
+        ]
+        assert [installed.name for installed in workspace.skills] == [
+            "contract-skill",
+        ]
     assert threads_surface.mount_runtime is a2a_surface.mount_runtime
 
 
@@ -553,8 +561,8 @@ def test_runtime_mounting_is_idempotent_for_repeated_runs(
     tmp_path: Path,
 ) -> None:
     client = _client(tmp_path)
-    workspace = _RuntimeWorkspace()
-    client.app.state.workspace_service = _RuntimeWorkspaceService(workspace)
+    service = _RuntimeWorkspaceService()
+    client.app.state.workspace_service = service
     mcp = client.put(
         "/api/customizations/mcp",
         json={"text": MCP_TOML},
@@ -580,8 +588,10 @@ def test_runtime_mounting_is_idempotent_for_repeated_runs(
     assert skill.status_code == 200
     assert first.status_code == 200
     assert second.status_code == 200
+    assert len(service.workspaces) == 1
+    workspace = next(iter(service.workspaces.values()))
     session_id = next(iter(workspace.mcps))[1]
-    assert len(workspace.mcps[("agent-1", session_id)]) == 1
+    assert len(next(iter(workspace.mcps.values()))) == 1
     assert len(workspace.skills) == 1
     assert (
         workspace.events.count(

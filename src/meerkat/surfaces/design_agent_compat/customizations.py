@@ -3,7 +3,7 @@
 import re
 import json
 import asyncio
-import tomllib
+import logging
 from io import BytesIO
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -27,6 +27,11 @@ from pydantic import SecretStr
 
 from meerkat.config import AGENTSCOPE_USER_ID, MeerkatConfig
 from meerkat.surfaces.design_agent_compat.auth import verify_management_token
+from meerkat.surfaces.design_agent_compat.runtime_mounting import (
+    parse_mcp_config,
+)
+
+_LOGGER = logging.getLogger(__name__)
 
 SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 MAX_SKILL_NAME_CHARS = 64
@@ -168,16 +173,34 @@ def _load_status(config: MeerkatConfig) -> CustomizationStatus:
     )
     skills = []
     for path in sorted((folder / "skills").glob("*.zip")):
+        try:
+            description = _skill_description(path.stem, path.read_bytes())
+        except (OSError, HTTPException) as exc:
+            _LOGGER.warning(
+                "Skipping unreadable or invalid skill ZIP %s: %s",
+                path,
+                exc,
+            )
+            continue
         skills.append(
             CustomizationSkillStatus(
                 name=path.stem,
-                description=_skill_description(
-                    path.stem,
-                    path.read_bytes(),
-                ),
+                description=description,
                 editable=True,
             ),
         )
+    mcp = ""
+    if (folder / "mcp.toml").exists():
+        try:
+            mcp = (folder / "mcp.toml").read_text(encoding="utf-8")
+            parse_mcp_config(mcp)
+        except (OSError, UnicodeError, ValueError) as exc:
+            _LOGGER.warning(
+                "Skipping unreadable or invalid MCP config %s: %s",
+                folder / "mcp.toml",
+                exc,
+            )
+            mcp = ""
     return CustomizationStatus(
         restart_required=False,
         prompt=(
@@ -185,11 +208,7 @@ def _load_status(config: MeerkatConfig) -> CustomizationStatus:
             if (folder / "prompt.txt").exists()
             else ""
         ),
-        mcp=(
-            (folder / "mcp.toml").read_text(encoding="utf-8")
-            if (folder / "mcp.toml").exists()
-            else ""
-        ),
+        mcp=mcp,
         skills=skills,
         model=CustomizationModelStatus(
             model=model.get("model", ""),
@@ -303,8 +322,8 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
         request: Request,
     ) -> CustomizationUpdate:
         try:
-            tomllib.loads(body.text)
-        except tomllib.TOMLDecodeError as exc:
+            parse_mcp_config(body.text)
+        except ValueError as exc:
             raise HTTPException(
                 status_code=422,
                 detail="MCP TOML is invalid",

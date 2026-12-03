@@ -2,12 +2,15 @@
 """Mount persisted MCP configuration into AgentScope workspaces."""
 
 import tomllib
+import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import aiofiles
 from agentscope.app._service import WorkspaceService
 from fastapi import FastAPI
+from fastapi import HTTPException
 
 from agentscope.mcp import (
     HttpMCPConfig,
@@ -17,31 +20,73 @@ from agentscope.mcp import (
 from agentscope.workspace import WorkspaceBase
 from meerkat.config import AGENTSCOPE_USER_ID, MeerkatConfig
 
+_LOGGER = logging.getLogger(__name__)
+
 
 def parse_mcp_config(text: str) -> list[MCPClient]:
     """Parse Meerkat MCP TOML into AgentScope clients."""
-    servers = tomllib.loads(text).get("servers", {})
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError("MCP TOML is invalid") from exc
+    servers = data.get("servers", {})
+    if not isinstance(servers, dict):
+        raise ValueError("MCP servers must be a TOML table")
     clients = []
     for name, config in servers.items():
+        if not isinstance(config, dict):
+            raise ValueError(f"MCP server {name!r} must be a TOML table")
         transport = config.get("transport")
-        if transport not in {"http", "sse", "stdio"}:
+        if not isinstance(transport, str) or transport not in {
+            "http",
+            "sse",
+            "stdio",
+        }:
             raise ValueError(f"unknown MCP transport {transport!r}")
 
         if transport == "stdio":
-            command, *args = config["command"]
-            mcp_config = StdioMCPConfig(command=command, args=args)
+            command = config.get("command")
+            if (
+                not isinstance(command, list)
+                or not command
+                or not all(isinstance(part, str) and part for part in command)
+            ):
+                raise ValueError(f"MCP server {name!r} has an invalid command")
+            command_name, *args = command
+            mcp_config = StdioMCPConfig(command=command_name, args=args)
             client = MCPClient(
                 name=name,
                 is_stateful=True,
                 mcp_config=mcp_config,
             )
         else:
-            http_config = {"url": config["url"]}
+            url = config.get("url")
+            try:
+                parsed_url = urlsplit(url)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"MCP server {name!r} has an invalid URL",
+                ) from exc
+            if (
+                not isinstance(url, str)
+                or parsed_url.scheme not in {"http", "https"}
+                or not parsed_url.hostname
+            ):
+                raise ValueError(f"MCP server {name!r} has an invalid URL")
+            if "timeout" in config:
+                timeout = config["timeout"]
+                if (
+                    isinstance(timeout, bool)
+                    or not isinstance(timeout, (int, float))
+                    or timeout <= 0
+                ):
+                    raise ValueError(
+                        f"MCP server {name!r} has an invalid timeout",
+                    )
+            http_config = {"url": url}
             if "timeout" in config:
                 http_config["timeout"] = config["timeout"]
-            mcp_config = HttpMCPConfig(
-                **http_config,
-            )
+            mcp_config = HttpMCPConfig(**http_config)
             client = MCPClient(
                 name=name,
                 is_stateful=False,
@@ -98,6 +143,19 @@ async def mount_skills(
         name = path.stem
         if name in existing:
             continue
+        try:
+            from meerkat.surfaces.design_agent_compat.customizations import (
+                _skill_description,
+            )
+
+            _skill_description(name, path.read_bytes())
+        except (OSError, HTTPException) as exc:
+            _LOGGER.warning(
+                "Skipping unreadable or invalid skill ZIP %s: %s",
+                path,
+                exc,
+            )
+            continue
         await workspace_service.install_skill(
             workspace,
             _skill_stream(path),
@@ -116,11 +174,18 @@ async def mount_runtime(
 ) -> None:
     """Mount persisted MCPs and skills for one chat run."""
     mcp_path = config.price_table_path.parent / "customizations" / "mcp.toml"
-    clients = (
-        parse_mcp_config(mcp_path.read_text(encoding="utf-8"))
-        if mcp_path.exists()
-        else []
-    )
+    clients = []
+    if mcp_path.exists():
+        try:
+            clients = parse_mcp_config(
+                mcp_path.read_text(encoding="utf-8"),
+            )
+        except (OSError, UnicodeError, ValueError) as exc:
+            _LOGGER.warning(
+                "Skipping unreadable or invalid MCP config %s: %s",
+                mcp_path,
+                exc,
+            )
     workspace = await app.state.workspace_service.resolve(
         AGENTSCOPE_USER_ID,
         agent_id,

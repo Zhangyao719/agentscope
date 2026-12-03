@@ -391,6 +391,34 @@ def test_put_mcp_rejects_invalid_toml(tmp_path: Path):
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[servers.remote]\ntransport = "ftp"\nurl = "https://example.com"\n',
+        '[servers.remote]\ntransport = "http"\n',
+        '[servers.remote]\ntransport = "stdio"\ncommand = "python"\n',
+        (
+            '[servers.remote]\ntransport = "http"\n'
+            'url = "https://example.com"\ntimeout = 0\n'
+        ),
+    ],
+)
+def test_put_mcp_rejects_invalid_semantics(
+    tmp_path: Path,
+    text: str,
+):
+    client = _client(_config(tmp_path))
+
+    response = client.put(
+        "/api/customizations/mcp",
+        json={"text": text},
+        headers=MANAGEMENT,
+    )
+
+    assert response.status_code == 422
+    assert not (tmp_path / "customizations" / "mcp.toml").exists()
+
+
 def test_admin_customizations_is_open_when_token_unset(tmp_path: Path):
     client = _client(_config(tmp_path, management_token=None))
 
