@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import httpx
 from a2a.server.request_handlers.response_helpers import agent_card_to_dict
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
@@ -316,7 +316,7 @@ def install_nacos(app: FastAPI, config: MeerkatConfig) -> None:
     router = APIRouter(tags=["health"])
 
     @router.get("/health")
-    def health() -> JSONResponse:
+    def health(request: Request) -> JSONResponse:
         registry = app.state.meerkat_nacos_registry
         error = app.state.meerkat_nacos_startup_error
         if registry is not None:
@@ -324,16 +324,44 @@ def install_nacos(app: FastAPI, config: MeerkatConfig) -> None:
             registered = registry.registered
         else:
             registered = False
-        return JSONResponse(
-            {
-                "ok": True,
-                "sandbox": "agentscope",
-                "nacos": {
-                    "registered": registered,
-                    "error": error,
-                },
+        payload = {
+            "ok": True,
+            "sandbox": "agentscope",
+            "nacos": {
+                "registered": registered,
+                "error": error,
             },
-        )
+        }
+        if request.headers.get("x-user-id"):
+            component_names = (
+                "storage",
+                "message_bus",
+                "workspace_manager",
+                "background_task_manager",
+                "chat_run_registry",
+                "scheduler_manager",
+                "resource_access_service",
+                "chat_service",
+                "session_service",
+            )
+            components = {
+                name: (
+                    "ok"
+                    if getattr(app.state, name, None) is not None
+                    else "not_ready"
+                )
+                for name in component_names
+            }
+            payload.update(
+                status=(
+                    "ok"
+                    if all(value == "ok" for value in components.values())
+                    else "not_ready"
+                ),
+                version=app.version,
+                components=components,
+            )
+        return JSONResponse(payload)
 
     app.include_router(router)
     if registry is not None:

@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Meerkat compatibility health surface."""
 
 from pathlib import Path
@@ -36,7 +37,8 @@ def _test_config() -> MeerkatConfig:
     )
 
 
-def test_health_is_unauthenticated_and_agent_scope_shape():
+def test_health_is_unauthenticated_and_agent_scope_shape() -> None:
+    """Public health keeps the design-agent response shape."""
     app = create_meerkat_app(_test_agent_app(), _test_config())
     response = TestClient(app).get("/health")
 
@@ -46,3 +48,19 @@ def test_health_is_unauthenticated_and_agent_scope_shape():
         "sandbox": "agentscope",
         "nacos": {"registered": False, "error": None},
     }
+
+
+def test_health_with_user_header_includes_web_console_probe_fields() -> None:
+    """Web Console probes receive the AgentScope health fields."""
+    app = create_meerkat_app(_test_agent_app(), _test_config())
+    response = TestClient(app).get(
+        "/health",
+        headers={"X-User-ID": "meerkat"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert body["sandbox"] == "agentscope"
+    assert body["version"] == app.version
+    assert body["components"]["storage"] == "not_ready"
