@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """SQLite persistence for design-agent threads and tasks."""
 
 import json
@@ -36,15 +37,18 @@ class MeerkatStore:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(path, timeout=30)
-        self._db.execute("""
+        self._db.execute(
+            """
             CREATE TABLE IF NOT EXISTS threads (
                 thread_id TEXT NOT NULL,
                 owner TEXT NOT NULL,
                 session_id TEXT NOT NULL,
                 PRIMARY KEY (thread_id, owner)
             )
-            """)
-        self._db.execute("""
+            """,
+        )
+        self._db.execute(
+            """
             CREATE TABLE IF NOT EXISTS tasks (
                 task_id TEXT NOT NULL,
                 owner TEXT NOT NULL,
@@ -53,7 +57,8 @@ class MeerkatStore:
                 payload TEXT NOT NULL,
                 PRIMARY KEY (task_id, owner)
             )
-            """)
+            """,
+        )
         self._db.commit()
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
 
@@ -74,6 +79,7 @@ class MeerkatStore:
         session_id: str,
         owner: str,
     ) -> None:
+        """Create a caller-owned thread mapping."""
         self._db.execute(
             "INSERT OR IGNORE INTO threads VALUES (?, ?, ?)",
             (thread_id, owner, session_id),
@@ -85,6 +91,7 @@ class MeerkatStore:
         thread_id: str,
         owner: str,
     ) -> ThreadRecord | None:
+        """Return one caller-owned thread mapping."""
         row = self._db.execute(
             "SELECT thread_id, owner, session_id FROM threads "
             "WHERE thread_id = ? AND owner = ?",
@@ -95,6 +102,7 @@ class MeerkatStore:
         return ThreadRecord(thread_id=row[0], owner=row[1], session_id=row[2])
 
     async def save_task(self, task: TaskRecord) -> None:
+        """Persist one A2A task record."""
         self._db.execute(
             "INSERT OR REPLACE INTO tasks VALUES (?, ?, ?, ?, ?)",
             (
@@ -108,6 +116,7 @@ class MeerkatStore:
         self._db.commit()
 
     async def get_task(self, task_id: str, owner: str) -> TaskRecord | None:
+        """Return one caller-owned A2A task record."""
         row = self._db.execute(
             "SELECT task_id, owner, thread_id, status, payload FROM tasks "
             "WHERE task_id = ? AND owner = ?",
@@ -122,3 +131,23 @@ class MeerkatStore:
             status=row[3],
             payload=json.loads(row[4]),
         )
+
+    def close(self) -> None:
+        """Close the SQLite connection."""
+        self._db.close()
+
+    def list_tasks(self, owner: str) -> list[dict[str, Any]]:
+        """Return all task payloads owned by ``owner``."""
+        rows = self._db.execute(
+            "SELECT payload FROM tasks WHERE owner = ? ORDER BY rowid",
+            (owner,),
+        ).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+    def delete_task(self, task_id: str, owner: str) -> None:
+        """Delete one caller-owned task."""
+        self._db.execute(
+            "DELETE FROM tasks WHERE task_id = ? AND owner = ?",
+            (task_id, owner),
+        )
+        self._db.commit()

@@ -2,7 +2,6 @@
 """Design-agent compatible A2A 1.0 server."""
 
 import hashlib
-import json
 import time
 from collections.abc import Iterable
 from pathlib import Path
@@ -39,19 +38,20 @@ from a2a.types import (
     TaskStatus,
 )
 from a2a.types.a2a_pb2 import Task as TaskProto
+from fastapi import FastAPI
+from google.protobuf.json_format import MessageToDict, ParseDict
+from pydantic import Field, TypeAdapter
+from starlette.requests import Request
+
+from agentscope.app.message_bus import MessageBusKeys
 from agentscope.event import (
     AgentEvent,
     ModelCallEndEvent,
     ModelCallStartEvent,
     ToolCallStartEvent,
 )
-from agentscope.app.message_bus import MessageBusKeys
 from agentscope.message import UserMsg
 from agentscope.types import ReplyFinishedReason
-from fastapi import FastAPI
-from google.protobuf.json_format import MessageToDict, ParseDict
-from pydantic import Field, TypeAdapter
-from starlette.requests import Request
 
 from meerkat.config import AGENTSCOPE_USER_ID, MeerkatConfig
 from meerkat.surfaces.design_agent_compat.auth import verify_caller_token
@@ -82,6 +82,7 @@ class _CallerContextBuilder(DefaultServerCallContextBuilder):
     """Attach the authenticated caller to SDK request handlers."""
 
     def build(self, request: Request) -> Any:
+        """Attach the caller identity to the SDK request context."""
         context = super().build(request)
         context.state["owner"] = verify_caller_token(
             request.headers.get("authorization"),
@@ -90,6 +91,7 @@ class _CallerContextBuilder(DefaultServerCallContextBuilder):
 
 
 def _thread_id(owner: str, context_id: str) -> str:
+    """Derive a caller-scoped thread id from an A2A context."""
     value = f"{len(owner)}:{owner}{context_id}".encode("utf-8")
     return "a2a-" + hashlib.sha256(value).hexdigest()
 
@@ -101,6 +103,7 @@ class _MeerkatTaskStore(TaskStore):
         self._path = path
 
     async def save(self, task: Task, context: Any) -> None:
+        """Persist one A2A task snapshot."""
         owner = context.state["owner"]
         thread_id = _thread_id(owner, task.context_id)
         store = MeerkatStore(self._path)
@@ -118,14 +121,15 @@ class _MeerkatTaskStore(TaskStore):
                 ),
             )
         finally:
-            store._db.close()  # noqa: SLF001
+            store.close()
 
     async def get(self, task_id: str, context: Any) -> Task | None:
+        """Return one caller-owned A2A task."""
         store = MeerkatStore(self._path)
         try:
             record = await store.get_task(task_id, context.state["owner"])
         finally:
-            store._db.close()  # noqa: SLF001
+            store.close()
         if record is None:
             return None
         return ParseDict(record.payload, TaskProto())
@@ -135,17 +139,15 @@ class _MeerkatTaskStore(TaskStore):
         params: ListTasksRequest,
         context: Any,
     ) -> ListTasksResponse:
+        """List caller-owned A2A tasks."""
         # shortcut: MeerkatStore has no list API yet; move this query there
         # once Task 5 needs the same listing.
         store = MeerkatStore(self._path)
         try:
-            rows = store._db.execute(  # noqa: SLF001
-                "SELECT payload FROM tasks WHERE owner = ? ORDER BY rowid",
-                (context.state["owner"],),
-            ).fetchall()
+            rows = store.list_tasks(context.state["owner"])
         finally:
-            store._db.close()  # noqa: SLF001
-        tasks = [ParseDict(json.loads(row[0]), TaskProto()) for row in rows]
+            store.close()
+        tasks = [ParseDict(row, TaskProto()) for row in rows]
         if params.context_id:
             tasks = [
                 task for task in tasks if task.context_id == params.context_id
@@ -171,16 +173,13 @@ class _MeerkatTaskStore(TaskStore):
         )
 
     async def delete(self, task_id: str, context: Any) -> None:
+        """Delete one caller-owned A2A task."""
         # shortcut: A2A does not expose deletion; keep the SDK contract only.
         store = MeerkatStore(self._path)
         try:
-            store._db.execute(  # noqa: SLF001
-                "DELETE FROM tasks WHERE task_id = ? AND owner = ?",
-                (task_id, context.state["owner"]),
-            )
-            store._db.commit()
+            store.delete_task(task_id, context.state["owner"])
         finally:
-            store._db.close()  # noqa: SLF001
+            store.close()
 
 
 class MeerkatA2AExecutor(AgentExecutor):
@@ -191,6 +190,7 @@ class MeerkatA2AExecutor(AgentExecutor):
         config: MeerkatConfig,
         app: FastAPI,
     ) -> None:
+        """Bind the compatibility config and AgentScope app."""
         self._config = config
         self._app = app
 
@@ -235,6 +235,8 @@ class MeerkatA2AExecutor(AgentExecutor):
         state: str,
         started: float,
         events: Iterable[Any] = (),
+        reply: Any = None,
+        model_name: str | None = None,
     ) -> dict[str, Any]:
         events = tuple(events)
         tool = next(
@@ -245,7 +247,30 @@ class MeerkatA2AExecutor(AgentExecutor):
             ),
             "a2a",
         )
-        return self.usage_metadata_from_events(events) | progress_metadata(
+        usage = self.usage_metadata_from_events(events)
+        if (
+            not any(isinstance(event, ModelCallEndEvent) for event in events)
+            and reply is not None
+            and reply.usage is not None
+        ):
+            usage = usage_metadata(
+                UsageSummary(
+                    calls=(
+                        ModelCall(
+                            model_name=model_name or "",
+                            input_tokens=reply.usage.input_tokens,
+                            output_tokens=reply.usage.output_tokens,
+                            cache_read_tokens=(reply.usage.cache_input_tokens),
+                            cache_write_tokens=(
+                                reply.usage.cache_creation_input_tokens
+                            ),
+                        ),
+                    ),
+                    price_table_path=self._config.price_table_path,
+                    cny_per_usd=self._config.cny_per_usd,
+                ),
+            )
+        return usage | progress_metadata(
             "a2a",
             tool,
             state,
@@ -257,6 +282,7 @@ class MeerkatA2AExecutor(AgentExecutor):
         session_id: str,
         cursor: str | None,
     ) -> tuple[AgentEvent, ...]:
+        """Read session events emitted after a cursor."""
         bus = getattr(self._app.state, "message_bus", None)
         if bus is None:
             return ()
@@ -274,6 +300,7 @@ class MeerkatA2AExecutor(AgentExecutor):
         context: RequestContext,
         event_queue: EventQueue,
     ) -> None:
+        """Run one A2A task through AgentScope."""
         message = context.message
         if (
             message is None
@@ -384,8 +411,21 @@ class MeerkatA2AExecutor(AgentExecutor):
                     if session is not None
                     else None
                 )
+                model_name = (
+                    getattr(
+                        getattr(
+                            session.config,
+                            "chat_model_config",
+                            None,
+                        ),
+                        "model",
+                        None,
+                    )
+                    if session is not None
+                    else None
+                )
         finally:
-            store._db.close()  # noqa: SLF001
+            store.close()
         if (
             reply is None
             or reply.finished_reason != ReplyFinishedReason.COMPLETED
@@ -397,7 +437,13 @@ class MeerkatA2AExecutor(AgentExecutor):
             [Part(text=reply_text)],
             artifact_id=f"{context.task_id}-reply",
             last_chunk=True,
-            metadata=self._metadata("completed", started, events),
+            metadata=self._metadata(
+                "completed",
+                started,
+                events,
+                reply,
+                model_name,
+            ),
         )
         await updater.update_status(
             TaskState.TASK_STATE_COMPLETED,
@@ -408,7 +454,13 @@ class MeerkatA2AExecutor(AgentExecutor):
                 context_id=context.context_id,
                 parts=[Part(text=reply_text)],
             ),
-            metadata=self._metadata("completed", started, events),
+            metadata=self._metadata(
+                "completed",
+                started,
+                events,
+                reply,
+                model_name,
+            ),
         )
 
     async def cancel(
@@ -416,11 +468,13 @@ class MeerkatA2AExecutor(AgentExecutor):
         context: RequestContext,
         event_queue: EventQueue,
     ) -> None:
+        """Reject cancellation because AgentScope runs are not cancelable."""
         del context, event_queue
         raise TaskNotCancelableError
 
 
 def _agent_card(config: MeerkatConfig) -> AgentCard:
+    """Build the public design-agent compatible AgentCard."""
     return AgentCard(
         name=config.a2a_name,
         description="AgentScope agent exposed by Meerkat",
