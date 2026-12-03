@@ -402,3 +402,34 @@ agent/session/message/chat/credential 调用都使用该内部用户。外部 ca
   文件仍由 MeerkatStore 隔离。
 - prompt/model 应用到内部用户下的 agent/session。
 - credential 与 session `chat_model_config` 的 user id 保持一致。
+
+---
+
+## ADR-011：MCP / Skills 通过 WorkspaceService 挂载 runtime
+
+### 背景
+
+design-agent 兼容层已能持久化 MCP TOML 与 skills ZIP，但 AgentScope runtime 尚未消费这些配置。
+
+### 决策
+
+通过 AgentScope 已有 `WorkspaceService`、`MCPClient`、workspace skill 加载链路，在 `ensure_thread()` 创建 session 后、`ChatService.run()` 前挂载 MCP 与 skills。
+
+### 被否决方案
+
+- 修改 `LocalWorkspaceManager` 私有默认值
+- 直接改 `ChatService` / Agent runtime
+- 自研 MCP / skill runtime
+
+### 原因
+
+- 不修改 `src/agentscope/`
+- 复用现有 workspace 生命周期与后端隔离
+- HTTP thread 与 A2A 共用同一挂载点
+- 保持 design-agent 兼容接口不变
+
+### 后果
+
+- 每个 session 创建时执行一次挂载
+- 需要避免重复挂载同名 MCP / skill
+- Managed Deep Agents 专属 `owner = "user"` / `connection` 语义不在 R1 支持
