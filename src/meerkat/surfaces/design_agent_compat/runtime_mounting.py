@@ -2,6 +2,11 @@
 """Mount persisted MCP configuration into AgentScope workspaces."""
 
 import tomllib
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import aiofiles
+from agentscope.app._service import WorkspaceService
 
 from agentscope.mcp import (
     HttpMCPConfig,
@@ -9,6 +14,7 @@ from agentscope.mcp import (
     StdioMCPConfig,
 )
 from agentscope.workspace import WorkspaceBase
+from meerkat.config import MeerkatConfig
 
 
 def parse_mcp_config(text: str) -> list[MCPClient]:
@@ -66,3 +72,35 @@ async def mount_mcps(
                 agent_id=agent_id,
                 session_id=session_id,
             )
+
+
+async def _skill_stream(path: Path) -> AsyncIterator[bytes]:
+    """Stream a skill archive without unpacking it."""
+    async with aiofiles.open(path, "rb") as archive:
+        while chunk := await archive.read(64 * 1024):
+            yield chunk
+
+
+async def mount_skills(
+    workspace_service: WorkspaceService,
+    workspace: WorkspaceBase,
+    config: MeerkatConfig,
+    *,
+    agent_id: str,
+) -> None:
+    """Mount persisted skill ZIPs that the agent does not have yet."""
+    folder = config.price_table_path.parent / "customizations" / "skills"
+    existing = {
+        skill.name for skill in await workspace.list_skills(agent_id=agent_id)
+    }
+    for path in sorted(folder.glob("*.zip")):
+        name = path.stem
+        if name in existing:
+            continue
+        await workspace_service.install_skill(
+            workspace,
+            _skill_stream(path),
+            "zip",
+            name,
+            agent_id=agent_id,
+        )
