@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Nacos 3.3 HTTP Agent registration lifecycle."""
 
 from __future__ import annotations
@@ -7,7 +8,7 @@ import contextlib
 import json
 import logging
 import time
-from typing import Any
+from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -144,7 +145,7 @@ class NacosRegistry:
                 "nativeDescriptor": agent_card_to_dict(self.card),
                 "endpointSourceOrder": ["RUNTIME", "DECLARED"],
                 "endpointSets": [],
-            }
+            },
         ]
 
     async def publish(self) -> None:
@@ -167,7 +168,7 @@ class NacosRegistry:
                 != self.interfaces()[0]["nativeDescriptor"]
             ):
                 raise ValueError(
-                    "Published Agent version differs; choose a new version"
+                    "Published Agent version differs; choose a new version",
                 )
             return
         published = await self.request(
@@ -205,8 +206,8 @@ class NacosRegistry:
                             "priority": 0,
                             "weight": 1.0,
                             "metadata": {},
-                        }
-                    ]
+                        },
+                    ],
                 ),
             },
         )
@@ -224,7 +225,7 @@ class NacosRegistry:
         """Refresh liveness and restore the endpoint after client loss."""
         try:
             self._liveness(
-                await self.request("PUT", _AGENTS + "/endpoints/heartbeat")
+                await self.request("PUT", _AGENTS + "/endpoints/heartbeat"),
             )
         except NacosError as error:
             if error.code != 50404:
@@ -291,7 +292,7 @@ class NacosRegistry:
             await self.deregister()
         except (httpx.HTTPError, NacosError):
             _LOGGER.warning(
-                "Nacos deregistration failed; endpoint will expire"
+                "Nacos deregistration failed; endpoint will expire",
             )
         finally:
             await self._client.aclose()
@@ -331,13 +332,25 @@ def install_nacos(app: FastAPI, config: MeerkatConfig) -> None:
                     "registered": registered,
                     "error": error,
                 },
-            }
+            },
         )
 
     app.include_router(router)
     if registry is not None:
-        app.router.add_event_handler("startup", registry.start)
-        app.router.add_event_handler("shutdown", registry.aclose)
+        original_lifespan = app.router.lifespan_context
+
+        @contextlib.asynccontextmanager
+        async def meerkat_nacos_lifespan(
+            app: FastAPI,
+        ) -> AsyncIterator[None]:
+            async with original_lifespan(app):
+                await registry.start()
+                try:
+                    yield
+                finally:
+                    await registry.aclose()
+
+        app.router.lifespan_context = meerkat_nacos_lifespan
 
 
 def _is_health_route(route: Any) -> bool:

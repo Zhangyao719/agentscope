@@ -1,10 +1,12 @@
+# -*- coding: utf-8 -*-
 """Nacos registration lifecycle contracts."""
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 from urllib.parse import parse_qs
-from typing import Callable
+from typing import AsyncIterator, Callable
 
 import httpx
 from fastapi import FastAPI
@@ -80,7 +82,7 @@ def test_nacos_error_is_reported_but_does_not_kill_app(
             self.last_error = "NacosError:503"
             self.closed = False
 
-        def start(self) -> None:
+        async def start(self) -> None:
             """Keep the lifecycle no-op for this app-level contract."""
 
         async def aclose(self) -> None:
@@ -184,7 +186,7 @@ def test_register_publishes_agent_card_and_endpoint(
                     "priority": 0,
                     "weight": 1.0,
                     "metadata": {},
-                }
+                },
             ]
             return httpx.Response(
                 200,
@@ -292,3 +294,49 @@ def test_malformed_json_deregistration_does_not_break_aclose(
         await registry.aclose()
 
     asyncio.run(run())
+
+
+def test_nacos_starts_when_agent_scope_has_custom_lifespan(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Nacos starts even when the wrapped app owns a custom lifespan."""
+
+    class RecordingRegistry:
+        """Registry double that records lifecycle calls."""
+
+        def __init__(self, config: MeerkatConfig) -> None:
+            self.config = config
+            self.started = False
+            self.closed = False
+            self.registered = False
+            self.last_error = None
+
+        async def start(self) -> None:
+            """Mark startup."""
+            self.started = True
+
+        async def aclose(self) -> None:
+            """Mark shutdown."""
+            self.closed = True
+
+    @asynccontextmanager
+    async def agent_scope_lifespan(app: FastAPI) -> AsyncIterator[None]:
+        del app
+        yield
+
+    monkeypatch.setattr(nacos, "NacosRegistry", RecordingRegistry)
+    app = FastAPI(lifespan=agent_scope_lifespan)
+
+    wrapped = create_meerkat_app(app, _config(tmp_path))
+    registry = wrapped.state.meerkat_nacos_registry
+    assert isinstance(registry, RecordingRegistry)
+
+    with TestClient(wrapped) as client:
+        response = client.get("/health")
+
+        assert response.status_code == 200
+        assert registry.started is True
+        assert registry.closed is False
+
+    assert registry.closed is True
