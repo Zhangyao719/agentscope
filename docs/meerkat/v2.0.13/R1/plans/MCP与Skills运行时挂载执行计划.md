@@ -45,7 +45,7 @@
 
 **Steps:**
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```python
 def test_parse_mcp_config_maps_http_sse_and_stdio():
@@ -69,7 +69,7 @@ def test_parse_mcp_config_maps_http_sse_and_stdio():
     assert [client.name for client in clients] == ["http", "sse", "local"]
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 pytest tests/meerkat/test_runtime_mounting.py -v
@@ -77,7 +77,7 @@ pytest tests/meerkat/test_runtime_mounting.py -v
 
 Expected: FAIL，`parse_mcp_config` 未定义。
 
-- [ ] **Step 3: 实现 `parse_mcp_config()`**
+- [x] **Step 3: 实现 `parse_mcp_config()`**
 
 要求：
 
@@ -89,7 +89,7 @@ Expected: FAIL，`parse_mcp_config` 未定义。
 - 透传 `timeout`
 - 不解析 `owner` / `connection`
 
-- [ ] **Step 4: 实现 `mount_mcps()`**
+- [x] **Step 4: 实现 `mount_mcps()`**
 
 要求：
 
@@ -98,7 +98,7 @@ Expected: FAIL，`parse_mcp_config` 未定义。
 - 新 MCP 调用 `workspace.add_mcp(...)`
 - 不吞异常，不重复挂载
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 ```bash
 pytest tests/meerkat/test_runtime_mounting.py -v
@@ -106,7 +106,7 @@ pytest tests/meerkat/test_runtime_mounting.py -v
 
 Expected: PASS。
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/meerkat/surfaces/design_agent_compat/runtime_mounting.py tests/meerkat/test_runtime_mounting.py
@@ -127,7 +127,7 @@ git commit -m "feat(meerkat): mount persisted mcp config"
 
 **Steps:**
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```python
 def test_mount_skills_installs_all_customization_zips():
@@ -141,7 +141,7 @@ def test_mount_skills_installs_all_customization_zips():
 - 断传 `archive_format="zip"`
 - 断传对应 skill 名称
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 pytest tests/meerkat/test_runtime_mounting.py -v
@@ -149,7 +149,7 @@ pytest tests/meerkat/test_runtime_mounting.py -v
 
 Expected: FAIL，`mount_skills()` 未定义。
 
-- [ ] **Step 3: 实现 `mount_skills()`**
+- [x] **Step 3: 实现 `mount_skills()`**
 
 要求：
 
@@ -159,7 +159,7 @@ Expected: FAIL，`mount_skills()` 未定义。
 - 新 skill 调用 `workspace_service.install_skill(...)`
 - 使用异步字节流，不自行解包 ZIP
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 ```bash
 pytest tests/meerkat/test_runtime_mounting.py -v
@@ -167,7 +167,7 @@ pytest tests/meerkat/test_runtime_mounting.py -v
 
 Expected: PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/meerkat/surfaces/design_agent_compat/runtime_mounting.py tests/meerkat/test_runtime_mounting.py
@@ -190,7 +190,7 @@ git commit -m "feat(meerkat): mount persisted skills"
 
 **Steps:**
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```python
 def test_http_thread_mounts_runtime_before_chat_service_run():
@@ -206,7 +206,7 @@ def test_a2a_mounts_runtime_before_chat_service_run():
 - 断言 HTTP thread 与 A2A 共用同一挂载函数
 - 断言挂载时传入正确的 `agent_id` 和 `session_id`
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 pytest tests/meerkat/test_runtime_mounting.py -v
@@ -214,7 +214,7 @@ pytest tests/meerkat/test_runtime_mounting.py -v
 
 Expected: FAIL，`mount_runtime()` 未接入。
 
-- [ ] **Step 3: 实现 `mount_runtime()`**
+- [x] **Step 3: 实现 `mount_runtime()`**
 
 要求：
 
@@ -223,7 +223,7 @@ Expected: FAIL，`mount_runtime()` 未接入。
 - 调用 `mount_skills(...)`
 - 不修改 `src/agentscope/`
 
-- [ ] **Step 4: 在 `ensure_thread()` 后、`ChatService.run()` 前调用**
+- [x] **Step 4: 在 `ensure_thread()` 后、`ChatService.run()` 前调用**
 
 要求：
 
@@ -231,7 +231,7 @@ Expected: FAIL，`mount_runtime()` 未接入。
 - A2A 路径调用同一个 `mount_runtime(...)`
 - 两条路径不得各自实现一套挂载逻辑
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 ```bash
 pytest tests/meerkat/test_runtime_mounting.py -v
@@ -239,7 +239,7 @@ pytest tests/meerkat/test_runtime_mounting.py -v
 
 Expected: PASS。
 
-- [ ] **Step 6: 运行 Meerkat 全量测试**
+- [x] **Step 6: 运行 Meerkat 全量测试**
 
 ```bash
 pytest tests/meerkat -v
@@ -247,7 +247,7 @@ pytest tests/meerkat -v
 
 Expected: PASS。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/meerkat/surfaces/design_agent_compat/threads.py src/meerkat/surfaces/design_agent_compat/a2a.py tests/meerkat/test_runtime_mounting.py
@@ -268,7 +268,7 @@ git commit -m "feat(meerkat): mount runtime for mcp and skills"
 
 **Steps:**
 
-- [ ] **Step 1: 写契约验收测试**
+- [x] **Step 1: 写契约验收测试**
 
 覆盖：
 
@@ -277,7 +277,7 @@ git commit -m "feat(meerkat): mount runtime for mcp and skills"
 - A2A 与 HTTP thread 使用同一挂载路径
 - 重复挂载不会产生重复 MCP / skill
 
-- [ ] **Step 2: 运行契约测试**
+- [x] **Step 2: 运行契约测试**
 
 ```bash
 pytest tests/meerkat/test_design_agent_contract.py -v
@@ -285,7 +285,7 @@ pytest tests/meerkat/test_design_agent_contract.py -v
 
 Expected: PASS。
 
-- [ ] **Step 3: 更新 CHANGELOG**
+- [x] **Step 3: 更新 CHANGELOG**
 
 记录：
 
@@ -293,7 +293,7 @@ Expected: PASS。
 - Added: Skills runtime mounting
 - Known Issues: Managed Deep Agents 专属 `owner = "user"` / `connection` 不支持
 
-- [ ] **Step 4: 运行全量 Meerkat 测试**
+- [x] **Step 4: 运行全量 Meerkat 测试**
 
 ```bash
 pytest tests/meerkat -v
@@ -301,7 +301,7 @@ pytest tests/meerkat -v
 
 Expected: PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add tests/meerkat/test_design_agent_contract.py docs/meerkat/v2.0.13/R1/CHANGELOG.md docs/meerkat/v2.0.13/R1/plans/MCP与Skills运行时挂载执行计划.md

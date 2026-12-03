@@ -7,6 +7,8 @@
 - A2A usage 从真实 `MODEL_CALL_START` / `MODEL_CALL_END` 事件计算。
 - A2A progress 复用 AgentScope tool call 事件。
 - customizations 在实例目录中持久化 prompt、MCP TOML、model 配置和 skill ZIP。
+- MCP runtime 在每次 chat run 前挂载持久化的 MCP TOML。
+- Skills runtime 在每次 chat run 前挂载持久化的 skill ZIP。
 - prompt 在每次 chat run 前写回 AgentScope agent 的 `system_prompt`。
 - model/credential id 在每次 chat run 前写回 session 的 `chat_model_config`。
 - AgentScope storage/session/chat/credential 统一使用内部 `AGENTSCOPE_USER_ID = "meerkat"`；外部 caller 仅用于 MeerkatStore/task/thread 隔离。
@@ -34,4 +36,4 @@
 - A2A tool progress 在 run 完成后汇总，不是实时流式进度。
 - live Nacos 3.3 互操作尚未验证；现有测试覆盖注册、心跳、注销和错误路径。
 - model customization 当前以 OpenAI-compatible credential 保存密钥；非 OpenAI-compatible provider 需要后续映射。
-- MCP TOML 和 skill ZIP 已持久化，但尚未挂载到 AgentScope workspace 运行时。
+- Managed Deep Agents 专属 `owner = "user"` / `connection` 语义在 R1 不支持。

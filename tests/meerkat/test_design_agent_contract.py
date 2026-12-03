@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,15 +16,22 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from agentscope.message import AssistantMsg
+from agentscope.skill import Skill
 from agentscope.types import ReplyFinishedReason
 from meerkat import MeerkatConfig, create_meerkat_app
 from meerkat.config import AGENTSCOPE_USER_ID
+from meerkat.surfaces.design_agent_compat import a2a as a2a_surface
+from meerkat.surfaces.design_agent_compat import threads as threads_surface
 
 ALICE = {"Authorization": "Bearer alice-token"}
 BOB = {"Authorization": "Bearer bob-token"}
 MANAGEMENT = {"Authorization": "Bearer management-token"}
 USAGE_URN = "urn:design-agent:a2a:usage:v1"
 PROGRESS_URN = "urn:design-agent:a2a:progress:v1"
+MCP_TOML = """[servers.remote]
+transport = "http"
+url = "https://example.com/mcp"
+"""
 
 # Test names state the contract being checked.
 # pylint: disable=missing-function-docstring
@@ -265,6 +273,81 @@ class _WorkspaceService:
         return _Workspace()
 
 
+class _RuntimeWorkspace:
+    """Minimal workspace that records MCPs and skills."""
+
+    def __init__(self) -> None:
+        self.mcps: dict[tuple[str, str], list[Any]] = {}
+        self.skills: list[Skill] = []
+        self.events: list[tuple] = []
+
+    async def list_mcps(
+        self,
+        *,
+        agent_id: str,
+        session_id: str,
+    ) -> list[Any]:
+        self.events.append(("list_mcps", agent_id, session_id))
+        return self.mcps.setdefault((agent_id, session_id), [])
+
+    async def add_mcp(
+        self,
+        client: Any,
+        *,
+        agent_id: str,
+        session_id: str,
+    ) -> Any:
+        self.events.append(("add_mcp", client.name, agent_id, session_id))
+        self.mcps.setdefault((agent_id, session_id), []).append(client)
+        return client
+
+    async def list_skills(self, *, agent_id: str) -> list[Skill]:
+        self.events.append(("list_skills", agent_id))
+        return self.skills
+
+
+class _RuntimeWorkspaceService:
+    """Minimal workspace service that records installs."""
+
+    def __init__(self, workspace: _RuntimeWorkspace) -> None:
+        self.workspace = workspace
+
+    async def resolve(
+        self,
+        user_id: str,
+        agent_id: str,
+        session_id: str,
+    ) -> _RuntimeWorkspace:
+        self.workspace.events.append(
+            ("resolve", user_id, agent_id, session_id),
+        )
+        return self.workspace
+
+    async def install_skill(
+        self,
+        workspace: _RuntimeWorkspace,
+        stream: AsyncIterator[bytes],
+        archive_format: str,
+        name: str,
+        *,
+        agent_id: str,
+    ) -> None:
+        async for _chunk in stream:
+            pass
+        workspace.skills.append(
+            Skill(
+                name=name,
+                description="Does work",
+                dir="",
+                markdown="",
+                updated_at=0.0,
+            ),
+        )
+        workspace.events.append(
+            ("install_skill", archive_format, name, agent_id),
+        )
+
+
 def _thread_client(tmp_path: Path) -> TestClient:
     storage = _Storage()
     app = FastAPI()
@@ -426,3 +509,93 @@ def test_customization_writes_report_restart_required(
     assert response.status_code == 200
     assert response.json() == {"restart_required": True}
     assert admin_status.json()["prompt"] == "Answer carefully."
+
+
+def test_runtime_mounting_persists_across_new_sessions(
+    tmp_path: Path,
+) -> None:
+    client = _client(tmp_path)
+    workspace = _RuntimeWorkspace()
+    client.app.state.workspace_service = _RuntimeWorkspaceService(workspace)
+    mcp = client.put(
+        "/api/customizations/mcp",
+        json={"text": MCP_TOML},
+        headers=MANAGEMENT,
+    )
+    skill = client.put(
+        "/api/customizations/skills/contract-skill",
+        files={"file": _skill_zip({"SKILL.md": _skill_md("contract-skill")})},
+        headers=MANAGEMENT,
+    )
+    thread = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+    a2a = _send(client)
+
+    assert mcp.status_code == 200
+    assert skill.status_code == 200
+    assert thread.status_code == 200
+    assert a2a["result"]["task"]["status"]["state"] == ("TASK_STATE_COMPLETED")
+    assert len(workspace.mcps) == 2
+    assert all(
+        any(mcp_client.name == "remote" for mcp_client in mounted)
+        for mounted in workspace.mcps.values()
+    )
+    assert [installed.name for installed in workspace.skills] == [
+        "contract-skill",
+    ]
+    assert threads_surface.mount_runtime is a2a_surface.mount_runtime
+
+
+def test_runtime_mounting_is_idempotent_for_repeated_runs(
+    tmp_path: Path,
+) -> None:
+    client = _client(tmp_path)
+    workspace = _RuntimeWorkspace()
+    client.app.state.workspace_service = _RuntimeWorkspaceService(workspace)
+    mcp = client.put(
+        "/api/customizations/mcp",
+        json={"text": MCP_TOML},
+        headers=MANAGEMENT,
+    )
+    skill = client.put(
+        "/api/customizations/skills/contract-skill",
+        files={"file": _skill_zip({"SKILL.md": _skill_md("contract-skill")})},
+        headers=MANAGEMENT,
+    )
+    first = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+    second = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello again"},
+        headers=ALICE,
+    )
+
+    assert mcp.status_code == 200
+    assert skill.status_code == 200
+    assert first.status_code == 200
+    assert second.status_code == 200
+    session_id = next(iter(workspace.mcps))[1]
+    assert len(workspace.mcps[("agent-1", session_id)]) == 1
+    assert len(workspace.skills) == 1
+    assert (
+        workspace.events.count(
+            ("add_mcp", "remote", "agent-1", session_id),
+        )
+        == 1
+    )
+    assert (
+        workspace.events.count(
+            ("install_skill", "zip", "contract-skill", "agent-1"),
+        )
+        == 1
+    )
+
+
+def test_http_thread_and_a2a_use_same_runtime_mounting_path() -> None:
+    assert threads_surface.mount_runtime is a2a_surface.mount_runtime
