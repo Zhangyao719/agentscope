@@ -1,4 +1,4 @@
-# Meerkat 二开需求描述（v2.0.13 / R1）
+# Meerkat 对接 design-agent 接口设计（v2.0.13 / R1）
 
 ## 1. 背景
 
@@ -24,7 +24,7 @@ Meerkat 基于 AgentScope 2.0 做二次开发，但不按“通用多 Agent 平�
 R1 的架构决策统一记录在 `ADR.md`，不在本文件重复展开。
 
 | ADR | 结论 |
-|---|---|
+| --- | --- |
 | ADR-001 | 每个垂类智能体单独一个实例，单独注册 Nacos |
 | ADR-002 | 对外契约完全对齐 design-agent |
 | ADR-003 | A2A 只接受 text parts |
@@ -218,3 +218,32 @@ urn:design-agent:a2a:progress:v1
 - skill、MCP、模型、Agent 指令均可通过 design-agent 兼容接口配置。
 - A2A 状态消息包含 `usage:v1` 和 `progress:v1`。
 - customization 更新返回 `restart_required: true`。
+
+## 8. 追加需求：MCP / Skills runtime 挂载
+
+本节是对 R1 需求池的追加，不改变既有 design-agent 对外契约。
+
+### 8.1 目标
+
+`/api/customizations/mcp` 与 `/api/customizations/skills/{name}` 不能只做配置持久化。持久化后的 MCP 与 skills 必须在后续 Agent run 中真正生效，供 `ChatService` / Agent runtime 调用。
+
+### 8.2 要求
+
+- MCP TOML 与 skills ZIP 仍按 design-agent 兼容接口接收、校验并持久化。
+- 在新 session / 新 run 中，兼容层必须把持久化配置挂载到 AgentScope runtime。
+- 挂载必须复用 AgentScope 已有能力，不重新实现一套 runtime：
+  - MCP：解析 TOML 为 `MCPClient`，并接入当前实例的 workspace / toolkit。
+  - Skills：解压 ZIP 并接入 AgentScope 已有的 skill 加载链路。
+- 不要求直接代理到 AgentScope 原生 HTTP 接口；应在兼容层内部调用已有 service / model。
+- 配置更新后仍返回 `restart_required: true`。
+- 重启或新 session 后，Agent 必须能：
+  - 调用 MCP 工具
+  - 读取并执行对应 skill instructions
+
+### 8.3 验收标准
+
+- 通过 `/api/customizations/mcp` 写入一个 MCP 配置后，重启或新 session 中，Agent 能实际调用该 MCP 工具。
+- 通过 `/api/customizations/skills/{name}` 上传一个 skill 后，重启或新 session 中，Agent 能读取并执行该 skill。
+- 不新增一套与 AgentScope 重复的 runtime。
+- 不修改 `src/agentscope/` 内核。
+- 现有 `tests/meerkat` 继续全部通过。
