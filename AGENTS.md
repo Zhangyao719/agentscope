@@ -72,7 +72,7 @@ Web UI 位于 `examples/web_ui/`。
    4. 开始设计需求，经过讨论定稿，最终记录到 `设计文档.md` 中。
    5. 开始规划执行计划，经过讨论定稿，最终记录到 `执行计划.md` 中。
    6. 开始按照执行计划进行 TDD 开发。
-7. 对于小/简单的需求，可以走敏捷方式。
+7. 对于小/简单的需求，可以走敏捷方式，不需要使用 `superpowers`，使用 `andrej-karpathy-skills` 即可。
 
 ## Commit 与 Pull Request 指南
 

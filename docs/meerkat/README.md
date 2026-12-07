@@ -15,6 +15,7 @@ docs/meerkat/
         plans/              ← 任务级实施计划（Task 拆解 + checkbox 追踪，执行依据）
         ADR.md              ← 架构决策记录（关键取舍 + 被否决方案及原因）
         CHANGELOG.md        ← 相对上一版本的变更记录（Added/Changed/Fixed/Known Issues）
+   其他文档                  ← 其他相关文档，比如部署文档、使用手册等。
 ```
 
 ## 归档约定
