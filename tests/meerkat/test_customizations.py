@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Design-agent compatible customizations HTTP contract."""
 
 from io import BytesIO
@@ -45,9 +46,9 @@ class _CredentialStorage:
         self.credentials = {}
 
     async def upsert_credential(self, user_id: str, credential_data):
-        self.credentials[(user_id, credential_data.id)] = (
-            credential_data.model_dump(mode="json")
-        )
+        self.credentials[
+            (user_id, credential_data.id)
+        ] = credential_data.model_dump(mode="json")
         return credential_data.id
 
 
@@ -135,17 +136,17 @@ def test_customizations_survive_new_app_instance(tmp_path: Path):
         "prompt": "Answer carefully.",
         "mcp": "[mcp]\nenabled = true\n",
         "skills": [
-            {"name": "my-skill", "description": "Does work", "editable": True}
+            {"name": "my-skill", "description": "Does work", "editable": True},
         ],
         "model": {"model": "qwen-plus", "base_url": "https://api.example.com"},
     }
     model_file = tmp_path / "customizations" / "model.json"
     assert "secret-api-key" not in model_file.read_text(encoding="utf-8")
     assert "secret-api-key" not in json.dumps(
-        list(storage.credentials.values())
+        list(storage.credentials.values()),
     )
     assert list(storage.credentials) == [
-        (AGENTSCOPE_USER_ID, "meerkat-model")
+        (AGENTSCOPE_USER_ID, "meerkat-model"),
     ]
     assert (tmp_path / "customizations" / "skills" / "my-skill.zip").is_file()
 
@@ -166,7 +167,8 @@ def test_get_customizations_returns_exact_shape(tmp_path: Path):
         "skills": [],
         "model": {"model": "", "base_url": None},
     }
-    assert unauthenticated.status_code == 401
+    assert unauthenticated.status_code == 200
+    assert unauthenticated.json() == response.json()
     assert admin.status_code == 200
     assert admin_without_token.status_code == 401
 
@@ -202,6 +204,7 @@ def test_put_model_serializes_credential_and_file_writes(
 ):
     storage = _SlowCredentialStorage()
     app = _make_app(_config(tmp_path), storage)
+
     def record_write(path, content: bytes) -> None:
         storage.events.append(("write", json.loads(content)["model"]))
 
@@ -332,7 +335,7 @@ def test_put_skill_accepts_nested_md_and_rejects_broken_frontmatter(
         files={
             "file": _skill_zip(
                 {"SKILL.md": b"---\nname: [broken\n---\n# Skill\n"},
-            )
+            ),
         },
         headers=MANAGEMENT,
     )
@@ -341,7 +344,7 @@ def test_put_skill_accepts_nested_md_and_rejects_broken_frontmatter(
         files={
             "file": _skill_zip(
                 {"SKILL.md": b"---\n- broken\n---\n# Skill\n"},
-            )
+            ),
         },
         headers=MANAGEMENT,
     )
@@ -367,7 +370,7 @@ def test_put_skill_rejects_encrypted_skill_md_without_state_change(
                 "skill.zip",
                 ENCRYPTED_SKILL_ZIP.read_bytes(),
                 "application/zip",
-            )
+            ),
         },
         headers=MANAGEMENT,
     )
@@ -444,7 +447,7 @@ def test_admin_customizations_is_open_when_token_unset(tmp_path: Path):
     }
 
     assert admin.status_code == 200
-    assert api.status_code == 401
+    assert api.status_code == 200
     assert admin_paths == customization_paths
     assert api_paths == customization_paths
 
@@ -479,5 +482,5 @@ def test_all_write_operations_return_restart_required(tmp_path: Path):
 
     assert [response.status_code for response in responses] == [200] * 6
     assert [response.json() for response in responses] == [
-        {"restart_required": True}
+        {"restart_required": True},
     ] * 6

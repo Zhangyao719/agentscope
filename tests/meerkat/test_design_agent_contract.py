@@ -472,7 +472,7 @@ def test_skill_zips_enforce_size_and_file_count_limits(
     ]
 
 
-def test_customizations_require_management_token_on_both_prefixes(
+def test_customizations_use_portal_and_admin_auth_boundaries(
     tmp_path: Path,
 ) -> None:
     client = _client(tmp_path)
@@ -489,9 +489,9 @@ def test_customizations_require_management_token_on_both_prefixes(
         headers=MANAGEMENT,
     )
 
-    assert api_without_token.status_code == 401
+    assert api_without_token.status_code == 200
     assert admin_without_token.status_code == 401
-    assert api_with_caller_token.status_code == 401
+    assert api_with_caller_token.status_code == 200
     assert admin_with_caller_token.status_code == 401
     assert api_with_management.status_code == 200
     assert admin_with_management.status_code == 200

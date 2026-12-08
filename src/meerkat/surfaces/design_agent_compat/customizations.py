@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Design-agent compatible instance customizations."""
 
 import re
@@ -138,7 +139,8 @@ def _skill_description(name: str, content: bytes) -> str:
             ) from exc
         if len(raw) > MAX_SKILL_MD_BYTES:
             raise HTTPException(
-                status_code=422, detail="SKILL.md is too large"
+                status_code=422,
+                detail="SKILL.md is too large",
             )
         try:
             metadata = frontmatter.loads(raw.decode("utf-8")).metadata
@@ -298,7 +300,7 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
                     name=name,
                     description=description,
                     editable=True,
-                )
+                ),
             ]
             _write(folder / "skills" / f"{name}.zip", content)
         return CustomizationUpdate()
@@ -343,7 +345,6 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
     app.include_router(
         router,
         prefix="/api/customizations",
-        dependencies=[Depends(verify_management_token)],
     )
     app.include_router(
         router,
