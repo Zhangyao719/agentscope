@@ -107,11 +107,19 @@ class _Storage:
 
 
 class _ChatService:
-    def __init__(self, storage: _Storage, config: MeerkatConfig) -> None:
+    def __init__(
+        self,
+        storage: _Storage,
+        config: MeerkatConfig,
+        finished_reason: ReplyFinishedReason = (
+            ReplyFinishedReason.COMPLETED
+        ),
+    ) -> None:
         self.storage = storage
         self.config = config
         self.calls = []
         self.resolved_credentials = []
+        self.finished_reason = finished_reason
 
     async def run(
         self,
@@ -134,7 +142,7 @@ class _ChatService:
         reply = AssistantMsg(
             name="agent",
             content="real reply",
-            finished_reason=ReplyFinishedReason.COMPLETED,
+            finished_reason=self.finished_reason,
         )
         session.state.context.append(reply)
         session.state.reply_id = reply.id
@@ -246,6 +254,20 @@ def test_post_message_creates_thread_and_returns_design_agent_shape(
     assert message.role == "user"
     assert message.get_text_content() == "hello"
     assert (runtime_user_id, agent_id, session_id) in storage.sessions
+
+
+def test_length_reply_returns_deliverable_response(tmp_path: Path):
+    client, _, chat = _client(tmp_path)
+    chat.finished_reason = ReplyFinishedReason.LENGTH
+
+    response = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["reply"] == "real reply"
 
 
 def test_customizations_apply_on_new_app_instance(tmp_path: Path):

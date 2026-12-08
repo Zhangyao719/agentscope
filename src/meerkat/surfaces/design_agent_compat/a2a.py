@@ -428,7 +428,11 @@ class MeerkatA2AExecutor(AgentExecutor):
             store.close()
         if (
             reply is None
-            or reply.finished_reason != ReplyFinishedReason.COMPLETED
+            or reply.finished_reason
+            not in (
+                ReplyFinishedReason.COMPLETED,
+                ReplyFinishedReason.LENGTH,
+            )
         ):
             raise RuntimeError("AgentScope did not complete the reply")
 

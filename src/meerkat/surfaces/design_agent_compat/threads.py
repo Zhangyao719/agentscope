@@ -350,7 +350,11 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
                 )
                 if (
                     reply is None
-                    or reply.finished_reason != ReplyFinishedReason.COMPLETED
+                    or reply.finished_reason
+                    not in (
+                        ReplyFinishedReason.COMPLETED,
+                        ReplyFinishedReason.LENGTH,
+                    )
                 ):
                     raise HTTPException(
                         status_code=503,

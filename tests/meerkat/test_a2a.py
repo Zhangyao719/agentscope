@@ -92,10 +92,18 @@ class _Storage:
 
 
 class _ChatService:
-    def __init__(self, storage: _Storage, bus: InMemoryMessageBus):
+    def __init__(
+        self,
+        storage: _Storage,
+        bus: InMemoryMessageBus,
+        finished_reason: ReplyFinishedReason = (
+            ReplyFinishedReason.COMPLETED
+        ),
+    ):
         self.storage = storage
         self.bus = bus
         self.calls = []
+        self.finished_reason = finished_reason
 
     async def run(
         self,
@@ -108,7 +116,7 @@ class _ChatService:
         reply = AssistantMsg(
             name="agent",
             content="real a2a reply",
-            finished_reason=ReplyFinishedReason.COMPLETED,
+            finished_reason=self.finished_reason,
         )
         session = self.storage.sessions[(user_id, agent_id, session_id)]
         session.state.context.append(reply)
@@ -515,3 +523,18 @@ def test_a2a_calls_chat_service_and_reports_real_usage(tmp_path: Path):
     assert usage["outputTokens"] == 2
     assert usage["cacheReadTokens"] == 3
     assert usage["cacheWriteTokens"] == 4
+
+
+def test_length_reply_is_delivered_as_completed(tmp_path: Path):
+    app, _, chat = _app(tmp_path)
+    chat.finished_reason = ReplyFinishedReason.LENGTH
+    client = TestClient(app)
+
+    result = _send(client, _message())
+
+    task = result["result"]["task"]
+    assert task["status"]["state"] == "TASK_STATE_COMPLETED"
+    assert any(
+        artifact["parts"] == [{"text": "real a2a reply"}]
+        for artifact in task["artifacts"]
+    )
