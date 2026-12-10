@@ -14,7 +14,7 @@ R1「上游升级兼容」已于 2026-12-09 完成上线（`2.0.14dev`），部�
 
 - 内网 HTTP 直连访问 Web Console 时，聊天发送链路完整可用。
 - Portal「Skill 管理」与 Web Console 的 Skill 统一到同一份 workspace 存储，
-  单一事实源，同名时后写覆盖。
+  单一事实源；Portal 上传遇到同名 Skill 时返回 409，不做覆盖。
 - 保持 Portal 现有对接方式零改动：路由、方法、operationId、响应 schema 全部不变。
 
 ## 3. 需求
@@ -35,7 +35,8 @@ R1「上游升级兼容」已于 2026-12-09 完成上线（`2.0.14dev`），部�
 - 提取共享 id helper：`randomUUID` 可用则用之，否则按 `UploadContext.newTaskId`
   同款模式降级（`Date.now()` + 随机串）。
 - 替换全部 16 处未保护的调用点，`UploadContext` 收编为同一实现。
-- 补聚焦测试或最小自检：非 secure context 下发送不抛错。
+- 补最小自检：stub 掉 `crypto.randomUUID` 后 `newId()` 不抛错且返回非空
+  id；线上再以内网 HTTP 直连发送做端到端验收。
 - 按仓库守则第 5 条，先建 GitHub issue 记录现象与定位结论，修复 commit 带 `(#N)`。
 
 ### 3.2 Portal 与 Console 的 Skill 统一存储
@@ -52,15 +53,20 @@ R1「上游升级兼容」已于 2026-12-09 完成上线（`2.0.14dev`），部�
 - 可行性已验证：`app.state.workspace_manager` 可不依赖 chat session 按 agent
   确定性 resolve workspace（`LocalWorkspaceManager`）；`list_skills` /
   `install_skill` / `remove_skill` 均为公开接口，无需修改内核。
+- Console 侧 `LocalWorkspace.add_skill()` 无覆盖语义：同名且 `SKILL.md`
+  hash 相同会跳过，同名但内容不同会追加 `name (1)`；因此 Portal 管理入口
+  不能复用“先删后装”来模拟覆盖。
 
 **要求：**
 
 - `GET /api/customizations` 的 skills 数据源改为 `workspace.list_skills()`，
   字段映射 `name / description / editable`，响应 schema 不变。
 - `PUT /api/customizations/skills/{name}`：保留现有 ZIP 校验（`SKILL.md` 位置、
-  frontmatter、64 MiB / 512 文件）；同名先 `remove_skill` 再 `install_skill`，
-  实现"后写覆盖"；ZIP 用完即弃，不落盘。
-- `DELETE /api/customizations/skills/{name}` 改为 `workspace.remove_skill()`。
+  frontmatter、64 MiB / 512 文件、description 1-1024 字符）；解析单 Agent 并
+  resolve workspace 后，若同名已存在返回 409，否则调用 `install_skill()`；
+  ZIP 用完即弃，不落盘。
+- `DELETE /api/customizations/skills/{name}` 改为 `workspace.remove_skill()`；
+  删除不存在的 Skill 时返回 404。
 - 删除 `mount_skills()` 及其调用：不再存在第二份需要挂载的存储。
 - `data/customizations/skills/` 目录退役（线上当前为空，零迁移成本）。
 
@@ -68,6 +74,9 @@ R1「上游升级兼容」已于 2026-12-09 完成上线（`2.0.14dev`），部�
 
 - `/api/customizations` 的路由路径、HTTP 方法、operationId、响应 schema 是对外
   契约，统一改造只换数据源、不换契约，Portal 的代理 URL 必须保持可用。
+- `/api/customizations` 维持 Portal 兼容入口的公开访问；
+  `/admin/customizations` 维持 management token 保护。management token 不保护
+  `/api/customizations`。
 - Portal 以 ZIP 为入口格式，Console 以文件夹为入口格式，二者经 `install_skill`
   收敛到同一 workspace 存储；统一层禁止引入第三种持久化格式。
 
@@ -83,7 +92,8 @@ R1「上游升级兼容」已于 2026-12-09 完成上线（`2.0.14dev`），部�
 1. 内网 HTTP 直连 `http://<内网IP>:5173` 能正常发送消息，浏览器无
    `crypto.randomUUID` 报错。
 2. Portal「Skill 管理」与 Web Console 显示同一批 Skill，数据一致。
-3. Portal 上传同名 ZIP 后，workspace 中同名 Skill 被覆盖，下一轮 run 生效。
+3. Portal 首次上传某个 Skill 成功；再次上传同名 ZIP 返回 409，workspace 中
+   只保留一个同名 Skill，不产生 `name (1)`。
 4. Portal 的 web-api 代理 URL（依赖 operationId `api_customizations_get`）
    保持可用，响应 schema 不变。
 5. `pytest tests/meerkat -q` 全部通过。

@@ -75,6 +75,10 @@ Web Console「添加技能」（上传文件夹）
    （解包目录，含 SKILL.md）
 ```
 
+同名行为来自 `LocalWorkspace.add_skill()`：同名且 `SKILL.md` hash 相同会
+跳过；同名但 hash 不同会把 agent-facing name 追加成 `name (1)`。它没有
+覆盖语义。
+
 线上实证：`GET /workspace/skill?agent_id=989d...&session_id=237fb...`
 返回 `product-definition-moat` 完整 skill（description + SKILL.md），
 落盘目录为
@@ -112,6 +116,11 @@ Portal 列表读取链路（三层透传）：
 `skills: []` 为实例源头返回（`data/customizations/` 下无 ZIP），非 Portal
 展示问题。operationId `api_customizations_get` 由 FastAPI 按路由路径生成，
 路径 / 方法不变即稳定。
+
+鉴权边界：Meerkat 把同一个 customizations router 挂载两次。
+`/api/customizations` 不挂 management token，供 Portal 免鉴权访问；
+`/admin/customizations` 挂 `verify_management_token`。management token
+不保护 `/api/customizations`。
 
 ### 2.3 展示字段来源
 
@@ -175,11 +184,10 @@ Portal 按 OpenAPI operationId 代理，只要不重命名 `/api/customizations`
    URL 404。
 3. **Portal 前端渲染**：`skills` 从空列表变为非空后的前端展示未实测，
    统一后需用真实 Portal 请求核对一次。
-4. **同名覆盖生效时机**：Skill 按轮加载，覆盖后的新版本在下一轮 run 生效，
-   属运行时自然行为。
-5. **Console 上传的同名新版本不会自动回流**：统一后同名以最后一次写入为准，
-   若在 Console 上传新版而未在 Portal 操作，Portal 列表随 workspace 即时更新
-   （数据同源），但上传记录无"来源"区分。
+4. **同名冲突**：设计评审后确定 Portal PUT 采用 add-if-absent，同名返回
+   409，不做覆盖，避免 `name (1)` 追加条目无法通过 slug 路由删除。
+5. **Console 上传的同名新版本不会自动回流**：Console 仍沿用 workspace 原生
+   add 语义；Portal 列表随 workspace 即时更新，但来源不做区分。
 
 ## 6. 结论
 
@@ -187,5 +195,6 @@ Portal 按 OpenAPI operationId 代理，只要不重命名 `/api/customizations`
 
 1. 输入框问题：提取共享 id helper 并替换 16 处裸调，小改动、不碰内核。
 2. Skill 统一：customizations skills API 改为 workspace 薄封装，删除
-   `mount_skills`，契约不变，Portal 零改动；属兼容层存储边界变更，须记入
-   `v2.0.14/R1/ADR.md`。
+   `mount_skills`；PUT 采用 add-if-absent，同名返回 409。路由、方法、
+   operationId、成功响应 schema 不变，Portal 代理 URL 不变；属兼容层存储
+   边界变更，须记入 `v2.0.14/R1/ADR.md`。
