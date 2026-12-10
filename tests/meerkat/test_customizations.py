@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 import json
 
+from agentscope.app.storage import AgentData, AgentRecord
 from meerkat import MeerkatConfig, create_meerkat_app
 from meerkat.config import AGENTSCOPE_USER_ID
 from meerkat.surfaces.design_agent_compat import customizations
@@ -45,9 +46,39 @@ def _config(
 class _CredentialStorage:
     def __init__(self) -> None:
         self.credentials = {}
+        self.agents = {
+            (AGENTSCOPE_USER_ID, "agent-1"): AgentRecord(
+                user_id=AGENTSCOPE_USER_ID,
+                id="agent-1",
+                data=AgentData(
+                    id="agent-1",
+                    name="Agent",
+                    system_prompt="",
+                ),
+            ),
+        }
 
-    async def list_agents(self, owner: str) -> list[SimpleNamespace]:
-        return [SimpleNamespace(id="agent-1")]
+    async def list_agents(self, owner: str) -> list[AgentRecord]:
+        return [
+            agent
+            for (user_id, _), agent in self.agents.items()
+            if user_id == owner
+        ]
+
+    async def get_agent(
+        self,
+        user_id: str,
+        agent_id: str,
+    ) -> AgentRecord | None:
+        return self.agents.get((user_id, agent_id))
+
+    async def upsert_agent(
+        self,
+        user_id: str,
+        agent_record: AgentRecord,
+    ) -> str:
+        self.agents[(user_id, agent_record.id)] = agent_record
+        return agent_record.id
 
     async def upsert_credential(self, user_id: str, credential_data):
         self.credentials[(user_id, credential_data.id)] = (
@@ -184,6 +215,11 @@ def _skill_md(name: str = "my-skill", description: str = "Does work") -> bytes:
 def test_customizations_survive_new_app_instance(tmp_path: Path):
     config = _config(tmp_path)
     storage = _CredentialStorage()
+    storage.agents[(AGENTSCOPE_USER_ID, "agent-1")] = AgentRecord(
+        user_id=AGENTSCOPE_USER_ID,
+        id="agent-1",
+        data=AgentData(id="agent-1", name="Agent"),
+    )
     workspace = _FakeWorkspace()
     workspace_manager = _FakeWorkspaceManager(workspace)
     workspace_service = _FakeWorkspaceService()
@@ -246,6 +282,65 @@ def test_customizations_survive_new_app_instance(tmp_path: Path):
     ]
     assert [skill.name for skill in workspace.skills] == ["my-skill"]
     assert not (tmp_path / "customizations" / "skills").exists()
+
+
+def test_prompt_reads_and_writes_agent_system_prompt(tmp_path: Path):
+    storage = _CredentialStorage()
+    storage.agents[(AGENTSCOPE_USER_ID, "agent-1")] = AgentRecord(
+        user_id=AGENTSCOPE_USER_ID,
+        id="agent-1",
+        data=AgentData(
+            id="agent-1",
+            name="Console agent",
+            system_prompt="Console prompt",
+        ),
+    )
+
+    client = _client(_config(tmp_path), storage)
+
+    get = client.get("/api/customizations", headers=MANAGEMENT)
+    put = client.put(
+        "/api/customizations/prompt",
+        json={"text": "Portal prompt"},
+        headers=MANAGEMENT,
+    )
+    delete = client.delete("/api/customizations/prompt", headers=MANAGEMENT)
+
+    assert get.status_code == 200
+    assert get.json()["prompt"] == "Console prompt"
+    assert put.status_code == 200
+    assert delete.status_code == 200
+    agent = storage.agents[(AGENTSCOPE_USER_ID, "agent-1")]
+    assert agent.data.name == "Console agent"
+    assert agent.data.system_prompt == ""
+    assert not (tmp_path / "customizations" / "prompt.txt").exists()
+
+
+def test_apply_customizations_ignores_prompt_file(tmp_path: Path):
+    storage = _CredentialStorage()
+    storage.agents[(AGENTSCOPE_USER_ID, "agent-1")] = AgentRecord(
+        user_id=AGENTSCOPE_USER_ID,
+        id="agent-1",
+        data=AgentData(
+            id="agent-1",
+            name="Agent",
+            system_prompt="Agent prompt",
+        ),
+    )
+    prompt_path = tmp_path / "customizations" / "prompt.txt"
+    prompt_path.parent.mkdir(parents=True)
+    prompt_path.write_text("Legacy prompt", encoding="utf-8")
+
+    client = _client(_config(tmp_path), storage)
+
+    response = client.get("/api/customizations", headers=MANAGEMENT)
+
+    assert response.status_code == 200
+    assert response.json()["prompt"] == "Agent prompt"
+    assert (
+        storage.agents[(AGENTSCOPE_USER_ID, "agent-1")].data.system_prompt
+        == "Agent prompt"
+    )
 
 
 def test_get_customizations_returns_exact_shape(tmp_path: Path):

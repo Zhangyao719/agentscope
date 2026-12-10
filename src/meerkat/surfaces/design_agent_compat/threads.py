@@ -188,20 +188,9 @@ async def apply_customizations(
     session_id: str,
 ) -> None:
     """Apply persisted instance prompt/model settings before a chat run."""
-    folder = config.price_table_path.parent / "customizations"
-    prompt_path = folder / "prompt.txt"
-    if prompt_path.exists():
-        agents = await app.state.storage.list_agents(AGENTSCOPE_USER_ID)
-        agent = agents[0]
-        data = agent.data.model_copy(
-            update={"system_prompt": prompt_path.read_text(encoding="utf-8")},
-        )
-        await app.state.storage.upsert_agent(
-            AGENTSCOPE_USER_ID,
-            agent.model_copy(update={"data": data}),
-        )
-
-    model_path = folder / "model.json"
+    model_path = (
+        config.price_table_path.parent / "customizations" / "model.json"
+    )
     if not model_path.exists():
         return
     settings = json.loads(model_path.read_text(encoding="utf-8"))
@@ -348,13 +337,9 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
                     record.session_id,
                     session.state.reply_id,
                 )
-                if (
-                    reply is None
-                    or reply.finished_reason
-                    not in (
-                        ReplyFinishedReason.COMPLETED,
-                        ReplyFinishedReason.LENGTH,
-                    )
+                if reply is None or reply.finished_reason not in (
+                    ReplyFinishedReason.COMPLETED,
+                    ReplyFinishedReason.LENGTH,
                 ):
                     raise HTTPException(
                         status_code=503,

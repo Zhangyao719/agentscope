@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Annotated
 from zipfile import BadZipFile, ZipFile
 
+from agentscope.app.storage import AgentRecord
 from agentscope.credential import OpenAICredential
 import frontmatter
 from yaml import YAMLError
@@ -188,11 +189,7 @@ def _load_status(config: MeerkatConfig) -> CustomizationStatus:
             mcp = ""
     return CustomizationStatus(
         restart_required=False,
-        prompt=(
-            (folder / "prompt.txt").read_text(encoding="utf-8")
-            if (folder / "prompt.txt").exists()
-            else ""
-        ),
+        prompt="",
         mcp=mcp,
         skills=[],
         model=CustomizationModelStatus(
@@ -210,6 +207,17 @@ async def _agent_workspace(request: Request) -> tuple[str, object]:
         session_id="",
     )
     return agent_id, workspace
+
+
+async def _current_agent(app: FastAPI) -> AgentRecord:
+    agent_id = await _agent_id(app)
+    agent = await app.state.storage.get_agent(AGENTSCOPE_USER_ID, agent_id)
+    if agent is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Meerkat requires exactly one AgentScope agent",
+        )
+    return agent
 
 
 def _skill_statuses(skills: object) -> list[CustomizationSkillStatus]:
@@ -234,8 +242,12 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
     async def get_customizations(request: Request) -> CustomizationStatus:
         agent_id, workspace = await _agent_workspace(request)
         skills = await workspace.list_skills(agent_id=agent_id)
+        agent = await _current_agent(request.app)
         return request.app.state.meerkat_customization_status.model_copy(
-            update={"skills": _skill_statuses(skills)},
+            update={
+                "prompt": agent.data.system_prompt,
+                "skills": _skill_statuses(skills),
+            },
         )
 
     @router.put("/model", response_model=CustomizationUpdate)
@@ -275,15 +287,25 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
         request: Request,
     ) -> CustomizationUpdate:
         async with _customization_lock(request.app):
+            agent = await _current_agent(request.app)
+            data = agent.data.model_copy(update={"system_prompt": body.text})
+            await request.app.state.storage.upsert_agent(
+                AGENTSCOPE_USER_ID,
+                agent.model_copy(update={"data": data}),
+            )
             request.app.state.meerkat_customization_status.prompt = body.text
-            _write(folder / "prompt.txt", body.text.encode("utf-8"))
         return CustomizationUpdate()
 
     @router.delete("/prompt", response_model=CustomizationUpdate)
     async def delete_prompt(request: Request) -> CustomizationUpdate:
         async with _customization_lock(request.app):
+            agent = await _current_agent(request.app)
+            data = agent.data.model_copy(update={"system_prompt": ""})
+            await request.app.state.storage.upsert_agent(
+                AGENTSCOPE_USER_ID,
+                agent.model_copy(update={"data": data}),
+            )
             request.app.state.meerkat_customization_status.prompt = ""
-            _write(folder / "prompt.txt", b"")
         return CustomizationUpdate()
 
     @router.put("/skills/{name}", response_model=CustomizationUpdate)

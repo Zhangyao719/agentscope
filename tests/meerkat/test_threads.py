@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Design-agent compatible HTTP thread API contract."""
 
 from pathlib import Path
@@ -49,6 +50,20 @@ class _Storage:
 
     async def list_agents(self, owner: str) -> list:
         return self.agents.get(owner, [])
+
+    async def get_agent(
+        self,
+        user_id: str,
+        agent_id: str,
+    ) -> AgentRecord | None:
+        return next(
+            (
+                agent
+                for agent in self.agents.get(user_id, [])
+                if agent.id == agent_id
+            ),
+            None,
+        )
 
     async def upsert_session(
         self,
@@ -111,9 +126,7 @@ class _ChatService:
         self,
         storage: _Storage,
         config: MeerkatConfig,
-        finished_reason: ReplyFinishedReason = (
-            ReplyFinishedReason.COMPLETED
-        ),
+        finished_reason: ReplyFinishedReason = (ReplyFinishedReason.COMPLETED),
     ) -> None:
         self.storage = storage
         self.config = config
@@ -303,9 +316,27 @@ def test_customizations_apply_on_new_app_instance(tmp_path: Path):
     assert model.model == "qwen-plus"
     assert model.type == "openai_credential"
     assert model.credential_id == "meerkat-model"
-    assert chat.resolved_credentials == [
-        (AGENTSCOPE_USER_ID, "meerkat-model")
-    ]
+    assert chat.resolved_credentials == [(AGENTSCOPE_USER_ID, "meerkat-model")]
+
+
+def test_apply_customizations_ignores_prompt_file(tmp_path: Path):
+    storage = _Storage()
+    storage.agents[AGENTSCOPE_USER_ID][0].data.system_prompt = "Agent prompt"
+    prompt_path = tmp_path / "customizations" / "prompt.txt"
+    prompt_path.parent.mkdir(parents=True)
+    prompt_path.write_text("Legacy prompt", encoding="utf-8")
+    client, _, _ = _client(tmp_path, storage)
+
+    response = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 200
+    assert storage.agents[AGENTSCOPE_USER_ID][0].data.system_prompt == (
+        "Agent prompt"
+    )
 
 
 def test_file_lock_serializes_same_thread_across_app_instances(tmp_path: Path):
