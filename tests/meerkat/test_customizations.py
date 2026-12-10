@@ -304,11 +304,14 @@ def test_prompt_reads_and_writes_agent_system_prompt(tmp_path: Path):
         json={"text": "Portal prompt"},
         headers=MANAGEMENT,
     )
-    delete = client.delete("/api/customizations/prompt", headers=MANAGEMENT)
 
     assert get.status_code == 200
     assert get.json()["prompt"] == "Console prompt"
     assert put.status_code == 200
+    agent = storage.agents[(AGENTSCOPE_USER_ID, "agent-1")]
+    assert agent.data.system_prompt == "Portal prompt"
+
+    delete = client.delete("/api/customizations/prompt", headers=MANAGEMENT)
     assert delete.status_code == 200
     agent = storage.agents[(AGENTSCOPE_USER_ID, "agent-1")]
     assert agent.data.name == "Console agent"

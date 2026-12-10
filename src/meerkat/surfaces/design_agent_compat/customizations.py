@@ -293,7 +293,6 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
                 AGENTSCOPE_USER_ID,
                 agent.model_copy(update={"data": data}),
             )
-            request.app.state.meerkat_customization_status.prompt = body.text
         return CustomizationUpdate()
 
     @router.delete("/prompt", response_model=CustomizationUpdate)
@@ -305,7 +304,6 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
                 AGENTSCOPE_USER_ID,
                 agent.model_copy(update={"data": data}),
             )
-            request.app.state.meerkat_customization_status.prompt = ""
         return CustomizationUpdate()
 
     @router.put("/skills/{name}", response_model=CustomizationUpdate)
