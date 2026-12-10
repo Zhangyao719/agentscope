@@ -47,6 +47,9 @@ def _set_model(
     tmp_path: Path,
     storage: "_Storage",
     model: str = "qwen-plus",
+    *,
+    credential_id: str = MEERKAT_MODEL_CREDENTIAL_ID,
+    model_type: str = "openai_credential",
 ) -> None:
     storage.credentials[(AGENTSCOPE_USER_ID, MEERKAT_MODEL_CREDENTIAL_ID)] = {
         "id": MEERKAT_MODEL_CREDENTIAL_ID
@@ -56,9 +59,9 @@ def _set_model(
     model_path.write_text(
         json.dumps(
             {
-                "type": "openai_credential",
+                "type": model_type,
                 "model": model,
-                "credential_id": MEERKAT_MODEL_CREDENTIAL_ID,
+                "credential_id": credential_id,
             },
         ),
         encoding="utf-8",
@@ -73,6 +76,7 @@ class _Storage:
         self.sessions = {}
         self.messages = {}
         self.credentials = {}
+        self.session_upserts = 0
 
     async def list_agents(self, owner: str) -> list:
         return self.agents[owner]
@@ -94,6 +98,7 @@ class _Storage:
         state: object | None = None,
         session_id: str | None = None,
     ) -> object:
+        self.session_upserts += 1
         session_id = session_id or uuid4().hex
         key = (user_id, agent_id, session_id)
         if key not in self.sessions:
@@ -385,6 +390,30 @@ def test_a2a_refreshes_existing_session_model_config_each_run(tmp_path: Path):
 
     assert response.status_code == 200
     assert chat.models == ["qwen-plus", "qwen-plus-v2"]
+
+
+def test_a2a_does_not_mutate_session_when_model_config_becomes_unavailable(
+    tmp_path: Path,
+):
+    app, storage, chat = _app(tmp_path)
+    client = TestClient(app)
+    _send(client, _message())
+    session = next(iter(storage.sessions.values()))
+    before_config = session.config
+    before_state = session.state
+    before_upserts = storage.session_upserts
+    (tmp_path / "customizations" / "model.json").unlink()
+
+    response = client.post("/a2a", json=_message(), headers=_headers())
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Meerkat model configuration is unavailable",
+    }
+    assert session.config is before_config
+    assert session.state is before_state
+    assert storage.session_upserts == before_upserts
+    assert len(chat.calls) == 1
 
 
 def test_cancel_task_is_not_cancelable(tmp_path: Path):

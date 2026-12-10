@@ -43,6 +43,9 @@ def _set_model(
     tmp_path: Path,
     storage: "_Storage",
     model: str = "qwen-plus",
+    *,
+    credential_id: str = MEERKAT_MODEL_CREDENTIAL_ID,
+    model_type: str = "openai_credential",
 ) -> None:
     storage.credentials[(AGENTSCOPE_USER_ID, MEERKAT_MODEL_CREDENTIAL_ID)] = {
         "id": MEERKAT_MODEL_CREDENTIAL_ID
@@ -52,9 +55,9 @@ def _set_model(
     model_path.write_text(
         json.dumps(
             {
-                "type": "openai_credential",
+                "type": model_type,
                 "model": model,
-                "credential_id": MEERKAT_MODEL_CREDENTIAL_ID,
+                "credential_id": credential_id,
             },
         ),
         encoding="utf-8",
@@ -72,6 +75,7 @@ class _Storage:
         self.sessions = {}
         self.messages = {}
         self.credentials = {}
+        self.session_upserts = 0
 
     async def list_agents(self, owner: str) -> list:
         return self.agents.get(owner, [])
@@ -98,6 +102,7 @@ class _Storage:
         state: object | None = None,
         session_id: str | None = None,
     ) -> object:
+        self.session_upserts += 1
         session_id = session_id or uuid4().hex
         key = (user_id, agent_id, session_id)
         if key not in self.sessions:
@@ -382,6 +387,65 @@ def test_thread_with_missing_model_credential_returns_503(
     assert storage.sessions == {}
 
 
+def test_thread_with_other_existing_model_credential_returns_503(
+    tmp_path: Path,
+):
+    client, storage, chat = _client(tmp_path, model=False)
+    storage.credentials[(AGENTSCOPE_USER_ID, "other-model")] = {
+        "id": "other-model",
+    }
+    _set_model(tmp_path, storage, credential_id="other-model")
+
+    response = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Meerkat model configuration is unavailable",
+    }
+    assert storage.sessions == {}
+    assert chat.calls == []
+
+
+def test_thread_with_invalid_model_type_returns_503(tmp_path: Path):
+    client, storage, chat = _client(tmp_path, model=False)
+    _set_model(tmp_path, storage, model_type="openai_chat")
+
+    response = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Meerkat model configuration is unavailable",
+    }
+    assert storage.sessions == {}
+    assert chat.calls == []
+
+
+def test_thread_with_whitespace_model_returns_503(tmp_path: Path):
+    client, storage, chat = _client(tmp_path, model=False)
+    _set_model(tmp_path, storage, model="   ")
+
+    response = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Meerkat model configuration is unavailable",
+    }
+    assert storage.sessions == {}
+    assert chat.calls == []
+
+
 def test_thread_creates_session_with_current_model_config(tmp_path: Path):
     client, storage, chat = _client(tmp_path)
 
@@ -427,6 +491,37 @@ def test_thread_refreshes_existing_session_model_config_each_run(
         ]
         * 2
     )
+
+
+def test_thread_does_not_mutate_session_when_model_config_becomes_unavailable(
+    tmp_path: Path,
+):
+    client, storage, chat = _client(tmp_path)
+    client.post(
+        "/threads/thread-1/messages",
+        json={"text": "first"},
+        headers=ALICE,
+    )
+    session = next(iter(storage.sessions.values()))
+    before_config = session.config
+    before_state = session.state
+    before_upserts = storage.session_upserts
+    (tmp_path / "customizations" / "model.json").unlink()
+
+    response = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "second"},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Meerkat model configuration is unavailable",
+    }
+    assert session.config is before_config
+    assert session.state is before_state
+    assert storage.session_upserts == before_upserts
+    assert len(chat.calls) == 1
 
 
 def test_customizations_apply_on_new_app_instance(tmp_path: Path):

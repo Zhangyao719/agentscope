@@ -204,16 +204,18 @@ async def _chat_model_config(app: FastAPI) -> ChatModelConfig:
         )
     model = settings.get("model")
     credential_id = settings.get("credential_id")
-    if not isinstance(model, str) or not model:
+    model_type = settings.get("type", "openai_credential")
+    if (
+        not isinstance(model, str)
+        or not model.strip()
+        or credential_id != MEERKAT_MODEL_CREDENTIAL_ID
+        or model_type != "openai_credential"
+    ):
         raise HTTPException(
             status_code=503,
             detail="Meerkat model configuration is unavailable",
         )
-    if not isinstance(credential_id, str) or not credential_id:
-        raise HTTPException(
-            status_code=503,
-            detail="Meerkat model configuration is unavailable",
-        )
+    model = model.strip()
     credential = await app.state.storage.get_credential(
         AGENTSCOPE_USER_ID,
         credential_id,
@@ -224,7 +226,7 @@ async def _chat_model_config(app: FastAPI) -> ChatModelConfig:
             detail="Meerkat model configuration is unavailable",
         )
     return ChatModelConfig(
-        type=settings.get("type", "openai_credential"),
+        type=model_type,
         credential_id=credential_id,
         model=model,
         parameters={},
