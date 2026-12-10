@@ -50,3 +50,35 @@ remote workspace manager，管理写入必须在 `lease_workspace()` 内执行�
 - `data/customizations/skills/` 不做迁移即退役，因为当前生产目录为空。如果
   其他实例中已有 ZIP 文件，必须先使用 `install_skill()` 导入一次，再退役该
   目录。
+## ADR-002: Portal customizations 存储边界
+
+**状态：** 已接受
+
+**日期：** 2026-12-10
+
+### 背景上下文
+
+Portal 兼容优化1 已把 skills 统一到 workspace。剩余三项配置需要明确边界：
+
+- Agent Instruction 曾通过 `prompt.txt` 间接回写 Agent。
+- MCP 通过 `mcp.toml` 追加挂载到 A2A / Thread。
+- Model 通过 `model.json` 与固定 credential 初始化 A2A / Thread session。
+
+### 决策
+
+1. Agent Instruction 的唯一事实源是 `AgentData.system_prompt`。
+2. Portal prompt API 直接读写该字段；`prompt.txt` 退役。
+3. `mcp.toml` 保留为 Meerkat A2A / Thread 的实例级附加 MCP 配置。
+4. MCP 挂载保持追加式：同名跳过、不覆盖、不卸载已有 session。
+5. `model.json` 与固定 `meerkat-model` credential 保留，作为 Meerkat
+   A2A / Thread 的实例级全局模型配置。
+6. Model 配置在每次 A2A / Thread run 前刷新当前 session。
+7. MCP 与 Model 均不与 Console 的 session 级配置同步。
+8. `fallback_chat_model_config` 本轮不配置。
+
+### 影响与后果
+
+- Portal 与 Console 的系统提示词保持同源。
+- Portal 的 MCP 和 Model 是兼容层专用配置，不改变 Console 的会话级状态。
+- Model 修改会影响所有 A2A / Thread session 的下一次 run。
+- 无可用模型配置时，请求在创建 session / thread 前失败。
