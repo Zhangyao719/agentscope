@@ -59,7 +59,9 @@ def _client(tmp_path: Path) -> TestClient:
     app.state.storage = storage
     app.state.chat_service = _ChatService(storage)
     app.state.session_service = _SessionService()
-    app.state.workspace_service = _WorkspaceService()
+    workspace = _CustomizationWorkspace()
+    app.state.workspace_manager = _CustomizationWorkspaceManager(workspace)
+    app.state.workspace_service = _CustomizationWorkspaceService(workspace)
     return TestClient(create_meerkat_app(app, _config(tmp_path)))
 
 
@@ -273,12 +275,77 @@ class _WorkspaceService:
         return _Workspace()
 
 
+class _CustomizationWorkspace:
+    def __init__(self) -> None:
+        self.skills: list[Skill] = []
+
+    async def list_skills(self, *, agent_id: str) -> list[Skill]:
+        del agent_id
+        return list(self.skills)
+
+    async def remove_skill(
+        self,
+        name: str,
+        *,
+        agent_id: str,
+    ) -> None:
+        del agent_id
+        self.skills = [skill for skill in self.skills if skill.name != name]
+
+
+class _CustomizationWorkspaceManager:
+    def __init__(self, workspace: _CustomizationWorkspace) -> None:
+        self.workspace = workspace
+
+    async def get_workspace(
+        self,
+        user_id: str,
+        agent_id: str,
+        session_id: str,
+    ) -> _CustomizationWorkspace:
+        del user_id, agent_id, session_id
+        return self.workspace
+
+
+class _CustomizationWorkspaceService:
+    def __init__(self, workspace: _CustomizationWorkspace) -> None:
+        self.workspace = workspace
+
+    async def resolve(
+        self,
+        *_args: object,
+        **_kwargs: object,
+    ) -> _Workspace:
+        return _Workspace()
+
+    async def install_skill(
+        self,
+        workspace: _CustomizationWorkspace,
+        stream: AsyncIterator[bytes],
+        archive_format: str,
+        name: str,
+        *,
+        agent_id: str,
+    ) -> None:
+        del archive_format, agent_id
+        async for _chunk in stream:
+            pass
+        workspace.skills.append(
+            Skill(
+                name=name,
+                description="Does work",
+                dir="",
+                markdown="",
+                updated_at=0.0,
+            ),
+        )
+
+
 class _RuntimeWorkspace:
-    """Minimal workspace that records MCPs and skills."""
+    """Minimal workspace that records MCP mounting."""
 
     def __init__(self) -> None:
         self.mcps: dict[tuple[str, str], list[Any]] = {}
-        self.skills: list[Skill] = []
         self.events: list[tuple] = []
 
     async def list_mcps(
@@ -301,13 +368,9 @@ class _RuntimeWorkspace:
         self.mcps.setdefault((agent_id, session_id), []).append(client)
         return client
 
-    async def list_skills(self, *, agent_id: str) -> list[Skill]:
-        self.events.append(("list_skills", agent_id))
-        return self.skills
-
 
 class _RuntimeWorkspaceService:
-    """Minimal workspace service that records installs."""
+    """Minimal workspace service that records runtime resolution."""
 
     def __init__(self) -> None:
         self.workspaces: dict[tuple[str, str], _RuntimeWorkspace] = {}
@@ -325,30 +388,6 @@ class _RuntimeWorkspaceService:
             ("resolve", user_id, agent_id, session_id),
         )
         return self.workspaces[key]
-
-    async def install_skill(
-        self,
-        workspace: _RuntimeWorkspace,
-        stream: AsyncIterator[bytes],
-        archive_format: str,
-        name: str,
-        *,
-        agent_id: str,
-    ) -> None:
-        async for _chunk in stream:
-            pass
-        workspace.skills.append(
-            Skill(
-                name=name,
-                description="Does work",
-                dir="",
-                markdown="",
-                updated_at=0.0,
-            ),
-        )
-        workspace.events.append(
-            ("install_skill", archive_format, name, agent_id),
-        )
 
 
 def _thread_client(tmp_path: Path) -> TestClient:
@@ -525,11 +564,6 @@ def test_runtime_mounting_persists_across_new_sessions(
         json={"text": MCP_TOML},
         headers=MANAGEMENT,
     )
-    skill = client.put(
-        "/api/customizations/skills/contract-skill",
-        files={"file": _skill_zip({"SKILL.md": _skill_md("contract-skill")})},
-        headers=MANAGEMENT,
-    )
     thread = client.post(
         "/threads/thread-1/messages",
         json={"text": "hello"},
@@ -538,7 +572,6 @@ def test_runtime_mounting_persists_across_new_sessions(
     a2a = _send(client)
 
     assert mcp.status_code == 200
-    assert skill.status_code == 200
     assert thread.status_code == 200
     assert a2a["result"]["task"]["status"]["state"] == ("TASK_STATE_COMPLETED")
     assert len(service.workspaces) == 2
@@ -550,9 +583,6 @@ def test_runtime_mounting_persists_across_new_sessions(
         ]
         assert [mcp_client.name for mcp_client in mounted_mcps] == [
             "remote",
-        ]
-        assert [installed.name for installed in workspace.skills] == [
-            "contract-skill",
         ]
     assert threads_surface.mount_runtime is a2a_surface.mount_runtime
 
@@ -568,11 +598,6 @@ def test_runtime_mounting_is_idempotent_for_repeated_runs(
         json={"text": MCP_TOML},
         headers=MANAGEMENT,
     )
-    skill = client.put(
-        "/api/customizations/skills/contract-skill",
-        files={"file": _skill_zip({"SKILL.md": _skill_md("contract-skill")})},
-        headers=MANAGEMENT,
-    )
     first = client.post(
         "/threads/thread-1/messages",
         json={"text": "hello"},
@@ -585,23 +610,15 @@ def test_runtime_mounting_is_idempotent_for_repeated_runs(
     )
 
     assert mcp.status_code == 200
-    assert skill.status_code == 200
     assert first.status_code == 200
     assert second.status_code == 200
     assert len(service.workspaces) == 1
     workspace = next(iter(service.workspaces.values()))
     session_id = next(iter(workspace.mcps))[1]
     assert len(next(iter(workspace.mcps.values()))) == 1
-    assert len(workspace.skills) == 1
     assert (
         workspace.events.count(
             ("add_mcp", "remote", "agent-1", session_id),
-        )
-        == 1
-    )
-    assert (
-        workspace.events.count(
-            ("install_skill", "zip", "contract-skill", "agent-1"),
         )
         == 1
     )
