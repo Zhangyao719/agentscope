@@ -3,6 +3,7 @@
 
 from pathlib import Path
 import asyncio
+import json
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -15,6 +16,8 @@ from agentscope.message import AssistantMsg
 from agentscope.types import ReplyFinishedReason
 from meerkat import MeerkatConfig, create_meerkat_app
 from meerkat.config import AGENTSCOPE_USER_ID
+
+MEERKAT_MODEL_CREDENTIAL_ID = "meerkat-model"
 
 ALICE = {"Authorization": "Bearer caller-token"}
 BOB = {"Authorization": "Bearer bob-token"}
@@ -33,6 +36,28 @@ def _config(tmp_path: Path) -> MeerkatConfig:
         nacos_password=None,
         price_table_path=tmp_path / "prices.toml",
         cny_per_usd=6.0,
+    )
+
+
+def _set_model(
+    tmp_path: Path,
+    storage: "_Storage",
+    model: str = "qwen-plus",
+) -> None:
+    storage.credentials[(AGENTSCOPE_USER_ID, MEERKAT_MODEL_CREDENTIAL_ID)] = {
+        "id": MEERKAT_MODEL_CREDENTIAL_ID
+    }
+    model_path = tmp_path / "customizations" / "model.json"
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    model_path.write_text(
+        json.dumps(
+            {
+                "type": "openai_credential",
+                "model": model,
+                "credential_id": MEERKAT_MODEL_CREDENTIAL_ID,
+            },
+        ),
+        encoding="utf-8",
     )
 
 
@@ -132,6 +157,7 @@ class _ChatService:
         self.config = config
         self.calls = []
         self.resolved_credentials = []
+        self.models = []
         self.finished_reason = finished_reason
 
     async def run(
@@ -144,6 +170,7 @@ class _ChatService:
         self.calls.append((user_id, session_id, agent_id, input_msg))
         session = self.storage.sessions[(user_id, agent_id, session_id)]
         model = session.config.chat_model_config
+        self.models.append(model.model if model is not None else None)
         if model is not None:
             credential = await self.storage.get_credential(
                 user_id,
@@ -232,8 +259,12 @@ def _make_app(
 def _client(
     tmp_path: Path,
     storage: _Storage | None = None,
+    *,
+    model: bool = True,
 ) -> tuple[TestClient, _Storage, _ChatService]:
     storage = storage or _Storage()
+    if model:
+        _set_model(tmp_path, storage)
     chat = _ChatService(storage, _config(tmp_path))
     app = _make_app(tmp_path, storage, chat)
     return (
@@ -281,6 +312,121 @@ def test_length_reply_returns_deliverable_response(tmp_path: Path):
 
     assert response.status_code == 200
     assert response.json()["reply"] == "real reply"
+
+
+def test_thread_without_model_config_returns_503_and_creates_no_session(
+    tmp_path: Path,
+):
+    client, storage, chat = _client(tmp_path, model=False)
+
+    response = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Meerkat model configuration is unavailable",
+    }
+    assert storage.sessions == {}
+    assert chat.calls == []
+
+
+def test_thread_with_invalid_model_config_returns_503_and_creates_no_session(
+    tmp_path: Path,
+):
+    client, storage, chat = _client(tmp_path, model=False)
+    model_path = tmp_path / "customizations" / "model.json"
+    model_path.parent.mkdir(parents=True)
+    model_path.write_text(
+        json.dumps({"credential_id": MEERKAT_MODEL_CREDENTIAL_ID}),
+        encoding="utf-8",
+    )
+
+    response = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 503
+    assert storage.sessions == {}
+    assert chat.calls == []
+
+
+def test_thread_with_missing_model_credential_returns_503(
+    tmp_path: Path,
+):
+    client, storage, _ = _client(tmp_path, model=False)
+    model_path = tmp_path / "customizations" / "model.json"
+    model_path.parent.mkdir(parents=True)
+    model_path.write_text(
+        json.dumps(
+            {
+                "type": "openai_credential",
+                "model": "qwen-plus",
+                "credential_id": MEERKAT_MODEL_CREDENTIAL_ID,
+            },
+        ),
+        encoding="utf-8",
+    )
+
+    response = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 503
+    assert storage.sessions == {}
+
+
+def test_thread_creates_session_with_current_model_config(tmp_path: Path):
+    client, storage, chat = _client(tmp_path)
+
+    response = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 200
+    session = next(iter(storage.sessions.values()))
+    model = session.config.chat_model_config
+    assert model is not None
+    assert model.model == "qwen-plus"
+    assert model.type == "openai_credential"
+    assert model.credential_id == MEERKAT_MODEL_CREDENTIAL_ID
+    assert chat.models == ["qwen-plus"]
+
+
+def test_thread_refreshes_existing_session_model_config_each_run(
+    tmp_path: Path,
+):
+    client, storage, chat = _client(tmp_path)
+    client.post(
+        "/threads/thread-1/messages",
+        json={"text": "first"},
+        headers=ALICE,
+    )
+    _set_model(tmp_path, storage, model="qwen-plus-v2")
+
+    response = client.post(
+        "/threads/thread-1/messages",
+        json={"text": "second"},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 200
+    assert chat.models == ["qwen-plus", "qwen-plus-v2"]
+    assert (
+        chat.resolved_credentials
+        == [
+            (AGENTSCOPE_USER_ID, MEERKAT_MODEL_CREDENTIAL_ID),
+        ]
+        * 2
+    )
 
 
 def test_customizations_apply_on_new_app_instance(tmp_path: Path):
@@ -341,6 +487,7 @@ def test_apply_customizations_ignores_prompt_file(tmp_path: Path):
 
 def test_file_lock_serializes_same_thread_across_app_instances(tmp_path: Path):
     storage = _Storage()
+    _set_model(tmp_path, storage)
     first_chat = _BlockingChatService(storage, _config(tmp_path))
     second_chat = _BlockingChatService(storage, _config(tmp_path))
     first_app = _make_app(tmp_path, storage, first_chat)

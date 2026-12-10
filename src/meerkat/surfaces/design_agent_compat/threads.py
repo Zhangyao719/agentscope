@@ -35,6 +35,7 @@ THREAD_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 MAX_ATTACHMENTS = 10
 MAX_ATTACHMENT_BYTES = 200 * 1024 * 1024
 CHUNK_BYTES = 1024 * 1024
+MEERKAT_MODEL_CREDENTIAL_ID = "meerkat-model"
 
 
 class MessageIn(BaseModel):
@@ -166,6 +167,7 @@ async def ensure_thread(
             raise HTTPException(status_code=404, detail="no such thread")
         return record
 
+    model_config = await _chat_model_config(app)
     agent_id = await _agent_id(app)
     session_id = f"meerkat-{uuid.uuid4().hex}"
     session = await app.state.storage.upsert_session(
@@ -174,11 +176,59 @@ async def ensure_thread(
         config=SessionConfig(
             workspace_id=f"meerkat-{uuid.uuid4().hex}",
             name=thread_id,
+            chat_model_config=model_config,
         ),
         session_id=session_id,
     )
     await store.create_thread(thread_id, session.id, owner)
     return await store.get_thread(thread_id, owner)
+
+
+async def _chat_model_config(app: FastAPI) -> ChatModelConfig:
+    """Resolve and validate the persisted global Meerkat chat model."""
+    config: MeerkatConfig = app.state.meerkat_config
+    model_path = (
+        config.price_table_path.parent / "customizations" / "model.json"
+    )
+    try:
+        settings = json.loads(model_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Meerkat model configuration is unavailable",
+        ) from exc
+    if not isinstance(settings, dict):
+        raise HTTPException(
+            status_code=503,
+            detail="Meerkat model configuration is unavailable",
+        )
+    model = settings.get("model")
+    credential_id = settings.get("credential_id")
+    if not isinstance(model, str) or not model:
+        raise HTTPException(
+            status_code=503,
+            detail="Meerkat model configuration is unavailable",
+        )
+    if not isinstance(credential_id, str) or not credential_id:
+        raise HTTPException(
+            status_code=503,
+            detail="Meerkat model configuration is unavailable",
+        )
+    credential = await app.state.storage.get_credential(
+        AGENTSCOPE_USER_ID,
+        credential_id,
+    )
+    if credential is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Meerkat model configuration is unavailable",
+        )
+    return ChatModelConfig(
+        type=settings.get("type", "openai_credential"),
+        credential_id=credential_id,
+        model=model,
+        parameters={},
+    )
 
 
 async def apply_customizations(
@@ -188,14 +238,7 @@ async def apply_customizations(
     session_id: str,
 ) -> None:
     """Apply persisted instance prompt/model settings before a chat run."""
-    model_path = (
-        config.price_table_path.parent / "customizations" / "model.json"
-    )
-    if not model_path.exists():
-        return
-    settings = json.loads(model_path.read_text(encoding="utf-8"))
-    if not settings.get("model") or not settings.get("credential_id"):
-        return
+    model_config = await _chat_model_config(app)
     session = await app.state.storage.get_session(
         AGENTSCOPE_USER_ID,
         agent_id,
@@ -205,12 +248,7 @@ async def apply_customizations(
         return
     updated = session.config.model_copy(
         update={
-            "chat_model_config": ChatModelConfig(
-                type=settings.get("type", "openai_credential"),
-                credential_id=settings["credential_id"],
-                model=settings["model"],
-                parameters={},
-            ),
+            "chat_model_config": model_config,
         },
     )
     await app.state.storage.upsert_session(

@@ -18,6 +18,8 @@ from types import SimpleNamespace
 from uuid import uuid4
 from meerkat import MeerkatConfig, create_meerkat_app
 from meerkat.config import AGENTSCOPE_USER_ID
+
+MEERKAT_MODEL_CREDENTIAL_ID = "meerkat-model"
 from meerkat.surfaces.design_agent_compat.metadata import (
     PROGRESS_KEY,
     USAGE_KEY,
@@ -41,6 +43,28 @@ def _config(tmp_path: Path) -> MeerkatConfig:
     )
 
 
+def _set_model(
+    tmp_path: Path,
+    storage: "_Storage",
+    model: str = "qwen-plus",
+) -> None:
+    storage.credentials[(AGENTSCOPE_USER_ID, MEERKAT_MODEL_CREDENTIAL_ID)] = {
+        "id": MEERKAT_MODEL_CREDENTIAL_ID
+    }
+    model_path = tmp_path / "customizations" / "model.json"
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    model_path.write_text(
+        json.dumps(
+            {
+                "type": "openai_credential",
+                "model": model,
+                "credential_id": MEERKAT_MODEL_CREDENTIAL_ID,
+            },
+        ),
+        encoding="utf-8",
+    )
+
+
 class _Storage:
     def __init__(self) -> None:
         self.agents = {
@@ -48,9 +72,19 @@ class _Storage:
         }
         self.sessions = {}
         self.messages = {}
+        self.credentials = {}
 
     async def list_agents(self, owner: str) -> list:
         return self.agents[owner]
+
+    async def upsert_credential(self, user_id: str, credential_data):
+        self.credentials[(user_id, credential_data.id)] = (
+            credential_data.model_dump(mode="json")
+        )
+        return credential_data.id
+
+    async def get_credential(self, user_id: str, credential_id: str):
+        return self.credentials.get((user_id, credential_id))
 
     async def upsert_session(
         self,
@@ -69,6 +103,8 @@ class _Storage:
                 config=config,
                 state=SimpleNamespace(context=[], reply_id=""),
             )
+        else:
+            self.sessions[key].config = config
         return self.sessions[key]
 
     async def get_session(
@@ -103,6 +139,7 @@ class _ChatService:
         self.storage = storage
         self.bus = bus
         self.calls = []
+        self.models = []
         self.finished_reason = finished_reason
 
     async def run(
@@ -113,6 +150,11 @@ class _ChatService:
         input_msg: object,
     ) -> None:
         self.calls.append((user_id, session_id, agent_id, input_msg))
+        session = self.storage.sessions[(user_id, agent_id, session_id)]
+        model_config = session.config.chat_model_config
+        self.models.append(
+            model_config.model if model_config is not None else None,
+        )
         reply = AssistantMsg(
             name="agent",
             content="real a2a reply",
@@ -159,7 +201,11 @@ class _WorkspaceService:
         return _Workspace()
 
 
-def _app(tmp_path: Path) -> tuple[FastAPI, _Storage, _ChatService]:
+def _app(
+    tmp_path: Path,
+    *,
+    model: bool = True,
+) -> tuple[FastAPI, _Storage, _ChatService]:
     (tmp_path / "prices.toml").write_text(
         '[models."qwen-plus"]\n'
         "input_usd_per_million = 0.0\n"
@@ -175,6 +221,8 @@ def _app(tmp_path: Path) -> tuple[FastAPI, _Storage, _ChatService]:
     app.state.chat_service = chat
     app.state.session_service = SimpleNamespace()
     app.state.workspace_service = _WorkspaceService()
+    if model:
+        _set_model(tmp_path, storage)
     create_meerkat_app(app, _config(tmp_path))
     return app, storage, chat
 
@@ -309,6 +357,34 @@ def test_stream_message_returns_sse(tmp_path: Path):
         "task" in event["result"] and event["result"]["task"]["id"]
         for event in events
     )
+
+
+def test_a2a_without_model_config_fails_task_and_creates_no_session(
+    tmp_path: Path,
+):
+    app, storage, chat = _app(tmp_path, model=False)
+    client = TestClient(app)
+
+    response = client.post("/a2a", json=_message(), headers=_headers())
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Meerkat model configuration is unavailable",
+    }
+    assert storage.sessions == {}
+    assert chat.calls == []
+
+
+def test_a2a_refreshes_existing_session_model_config_each_run(tmp_path: Path):
+    app, storage, chat = _app(tmp_path)
+    client = TestClient(app)
+    _send(client, _message())
+    _set_model(tmp_path, storage, model="qwen-plus-v2")
+
+    response = client.post("/a2a", json=_message(), headers=_headers())
+
+    assert response.status_code == 200
+    assert chat.models == ["qwen-plus", "qwen-plus-v2"]
 
 
 def test_cancel_task_is_not_cancelable(tmp_path: Path):

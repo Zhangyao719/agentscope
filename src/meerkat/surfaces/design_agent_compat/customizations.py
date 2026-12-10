@@ -32,7 +32,10 @@ from meerkat.surfaces.design_agent_compat.auth import verify_management_token
 from meerkat.surfaces.design_agent_compat.runtime_mounting import (
     parse_mcp_config,
 )
-from meerkat.surfaces.design_agent_compat.threads import _agent_id
+from meerkat.surfaces.design_agent_compat.threads import (
+    MEERKAT_MODEL_CREDENTIAL_ID,
+    _agent_id,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -259,7 +262,7 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
             credential_id = await request.app.state.storage.upsert_credential(
                 user_id=AGENTSCOPE_USER_ID,
                 credential_data=OpenAICredential(
-                    id="meerkat-model",
+                    id=MEERKAT_MODEL_CREDENTIAL_ID,
                     name="Meerkat model",
                     api_key=SecretStr(body.api_key),
                     base_url=body.base_url,
