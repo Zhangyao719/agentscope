@@ -31,6 +31,7 @@ from meerkat.surfaces.design_agent_compat.auth import verify_management_token
 from meerkat.surfaces.design_agent_compat.runtime_mounting import (
     parse_mcp_config,
 )
+from meerkat.surfaces.design_agent_compat.threads import _agent_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -173,24 +174,6 @@ def _load_status(config: MeerkatConfig) -> CustomizationStatus:
         if model_path.exists()
         else {}
     )
-    skills = []
-    for path in sorted((folder / "skills").glob("*.zip")):
-        try:
-            description = _skill_description(path.stem, path.read_bytes())
-        except (OSError, HTTPException) as exc:
-            _LOGGER.warning(
-                "Skipping unreadable or invalid skill ZIP %s: %s",
-                path,
-                exc,
-            )
-            continue
-        skills.append(
-            CustomizationSkillStatus(
-                name=path.stem,
-                description=description,
-                editable=True,
-            ),
-        )
     mcp = ""
     if (folder / "mcp.toml").exists():
         try:
@@ -211,12 +194,33 @@ def _load_status(config: MeerkatConfig) -> CustomizationStatus:
             else ""
         ),
         mcp=mcp,
-        skills=skills,
+        skills=[],
         model=CustomizationModelStatus(
             model=model.get("model", ""),
             base_url=model.get("base_url"),
         ),
     )
+
+
+async def _agent_workspace(request: Request) -> tuple[str, object]:
+    agent_id = await _agent_id(request.app)
+    workspace = await request.app.state.workspace_manager.get_workspace(
+        AGENTSCOPE_USER_ID,
+        agent_id,
+        session_id="",
+    )
+    return agent_id, workspace
+
+
+def _skill_statuses(skills: object) -> list[CustomizationSkillStatus]:
+    return [
+        CustomizationSkillStatus(
+            name=skill.name,
+            description=skill.description or "",
+            editable=True,
+        )
+        for skill in skills
+    ]
 
 
 def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
@@ -227,8 +231,12 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
     router = APIRouter(tags=["customizations"])
 
     @router.get("", response_model=CustomizationStatus)
-    def get_customizations(request: Request) -> CustomizationStatus:
-        return request.app.state.meerkat_customization_status
+    async def get_customizations(request: Request) -> CustomizationStatus:
+        agent_id, workspace = await _agent_workspace(request)
+        skills = await workspace.list_skills(agent_id=agent_id)
+        return request.app.state.meerkat_customization_status.model_copy(
+            update={"skills": _skill_statuses(skills)},
+        )
 
     @router.put("/model", response_model=CustomizationUpdate)
     async def put_model(
@@ -290,19 +298,26 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
                 status_code=413,
                 detail="skill ZIP is over 64 MiB",
             )
-        description = _skill_description(name, content)
+        _skill_description(name, content)
         async with _customization_lock(request.app):
-            status = request.app.state.meerkat_customization_status
-            status.skills = [
-                skill for skill in status.skills if skill.name != name
-            ] + [
-                CustomizationSkillStatus(
-                    name=name,
-                    description=description,
-                    editable=True,
-                ),
-            ]
-            _write(folder / "skills" / f"{name}.zip", content)
+            agent_id, workspace = await _agent_workspace(request)
+            skills = await workspace.list_skills(agent_id=agent_id)
+            if any(skill.name == name for skill in skills):
+                raise HTTPException(
+                    status_code=409,
+                    detail="skill already exists",
+                )
+
+            async def skill_stream():
+                yield content
+
+            await request.app.state.workspace_service.install_skill(
+                workspace,
+                skill_stream(),
+                "zip",
+                name,
+                agent_id=agent_id,
+            )
         return CustomizationUpdate()
 
     @router.delete("/skills/{name}", response_model=CustomizationUpdate)
@@ -311,11 +326,14 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
         request: Request,
     ) -> CustomizationUpdate:
         async with _customization_lock(request.app):
-            status = request.app.state.meerkat_customization_status
-            status.skills = [
-                skill for skill in status.skills if skill.name != name
-            ]
-            (folder / "skills" / f"{name}.zip").unlink(missing_ok=True)
+            agent_id, workspace = await _agent_workspace(request)
+            skills = await workspace.list_skills(agent_id=agent_id)
+            if not any(skill.name == name for skill in skills):
+                raise HTTPException(
+                    status_code=404,
+                    detail="skill not found",
+                )
+            await workspace.remove_skill(name, agent_id=agent_id)
         return CustomizationUpdate()
 
     @router.put("/mcp", response_model=CustomizationUpdate)

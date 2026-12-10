@@ -3,6 +3,7 @@
 
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from zipfile import ZIP_DEFLATED, ZipFile
 import asyncio
 
@@ -45,10 +46,13 @@ class _CredentialStorage:
     def __init__(self) -> None:
         self.credentials = {}
 
+    async def list_agents(self, owner: str) -> list[SimpleNamespace]:
+        return [SimpleNamespace(id="agent-1")]
+
     async def upsert_credential(self, user_id: str, credential_data):
-        self.credentials[
-            (user_id, credential_data.id)
-        ] = credential_data.model_dump(mode="json")
+        self.credentials[(user_id, credential_data.id)] = (
+            credential_data.model_dump(mode="json")
+        )
         return credential_data.id
 
 
@@ -65,12 +69,81 @@ class _SlowCredentialStorage(_CredentialStorage):
         return await super().upsert_credential(user_id, credential_data)
 
 
+class _FakeWorkspace:
+    def __init__(self, skills: list[SimpleNamespace] | None = None) -> None:
+        self.skills = list(skills or [])
+        self.events: list[tuple] = []
+
+    async def list_skills(self, *, agent_id: str) -> list[SimpleNamespace]:
+        self.events.append(("list_skills", agent_id))
+        return list(self.skills)
+
+    async def remove_skill(
+        self,
+        name: str,
+        *,
+        agent_id: str,
+    ) -> None:
+        self.events.append(("remove_skill", name, agent_id))
+        self.skills = [skill for skill in self.skills if skill.name != name]
+
+
+class _FakeWorkspaceManager:
+    def __init__(self, workspace: _FakeWorkspace) -> None:
+        self.workspace = workspace
+        self.events: list[tuple] = []
+
+    async def get_workspace(
+        self,
+        user_id: str,
+        agent_id: str,
+        session_id: str,
+    ) -> _FakeWorkspace:
+        self.events.append(
+            ("get_workspace", user_id, agent_id, session_id),
+        )
+        return self.workspace
+
+
+class _FakeWorkspaceService:
+    def __init__(self) -> None:
+        self.installed: list[tuple[str, str, str]] = []
+
+    async def install_skill(
+        self,
+        workspace: _FakeWorkspace,
+        stream: object,
+        archive_format: str,
+        name: str,
+        *,
+        agent_id: str,
+    ) -> None:
+        content = b""
+        async for chunk in stream:
+            content += chunk
+        del content
+        workspace.skills.append(
+            SimpleNamespace(name=name, description="Does work"),
+        )
+        self.installed.append((archive_format, name, agent_id))
+        workspace.events.append(
+            ("install_skill", archive_format, name, agent_id),
+        )
+
+
 def _make_app(
     config: MeerkatConfig,
     storage: _CredentialStorage,
+    *,
+    workspace_manager: _FakeWorkspaceManager | None = None,
+    workspace_service: _FakeWorkspaceService | None = None,
 ) -> FastAPI:
     app = FastAPI()
     app.state.storage = storage
+    app.state.workspace_manager = workspace_manager or _FakeWorkspaceManager(
+        _FakeWorkspace(),
+    )
+    app.state.workspace_service = workspace_service or _FakeWorkspaceService()
     create_meerkat_app(app, config)
     return app
 
@@ -78,9 +151,19 @@ def _make_app(
 def _client(
     config: MeerkatConfig,
     storage: _CredentialStorage | None = None,
+    *,
+    workspace_manager: _FakeWorkspaceManager | None = None,
+    workspace_service: _FakeWorkspaceService | None = None,
 ) -> TestClient:
     storage = storage or _CredentialStorage()
-    return TestClient(_make_app(config, storage))
+    return TestClient(
+        _make_app(
+            config,
+            storage,
+            workspace_manager=workspace_manager,
+            workspace_service=workspace_service,
+        ),
+    )
 
 
 def _skill_zip(files: dict[str, bytes]) -> tuple[str, BytesIO, str]:
@@ -101,7 +184,15 @@ def _skill_md(name: str = "my-skill", description: str = "Does work") -> bytes:
 def test_customizations_survive_new_app_instance(tmp_path: Path):
     config = _config(tmp_path)
     storage = _CredentialStorage()
-    first = _client(config, storage)
+    workspace = _FakeWorkspace()
+    workspace_manager = _FakeWorkspaceManager(workspace)
+    workspace_service = _FakeWorkspaceService()
+    first = _client(
+        config,
+        storage,
+        workspace_manager=workspace_manager,
+        workspace_service=workspace_service,
+    )
     first.put(
         "/api/customizations/model",
         json={
@@ -127,7 +218,12 @@ def test_customizations_survive_new_app_instance(tmp_path: Path):
         headers=MANAGEMENT,
     )
 
-    second = _client(config, storage)
+    second = _client(
+        config,
+        storage,
+        workspace_manager=workspace_manager,
+        workspace_service=workspace_service,
+    )
     response = second.get("/api/customizations", headers=MANAGEMENT)
 
     assert response.status_code == 200
@@ -148,7 +244,8 @@ def test_customizations_survive_new_app_instance(tmp_path: Path):
     assert list(storage.credentials) == [
         (AGENTSCOPE_USER_ID, "meerkat-model"),
     ]
-    assert (tmp_path / "customizations" / "skills" / "my-skill.zip").is_file()
+    assert [skill.name for skill in workspace.skills] == ["my-skill"]
+    assert not (tmp_path / "customizations" / "skills").exists()
 
 
 def test_get_customizations_returns_exact_shape(tmp_path: Path):
@@ -171,6 +268,99 @@ def test_get_customizations_returns_exact_shape(tmp_path: Path):
     assert unauthenticated.json() == response.json()
     assert admin.status_code == 200
     assert admin_without_token.status_code == 401
+
+
+def test_get_customizations_maps_workspace_skills(tmp_path: Path):
+    workspace = _FakeWorkspace(
+        [
+            SimpleNamespace(
+                name="mapped-skill",
+                description="Mapped description",
+            ),
+        ],
+    )
+    client = _client(
+        _config(tmp_path),
+        workspace_manager=_FakeWorkspaceManager(workspace),
+    )
+
+    response = client.get("/api/customizations", headers=MANAGEMENT)
+
+    assert response.status_code == 200
+    assert response.json()["skills"] == [
+        {
+            "name": "mapped-skill",
+            "description": "Mapped description",
+            "editable": True,
+        },
+    ]
+
+
+def test_put_skill_installs_once_then_conflicts(tmp_path: Path):
+    workspace = _FakeWorkspace()
+    workspace_manager = _FakeWorkspaceManager(workspace)
+    workspace_service = _FakeWorkspaceService()
+    client = _client(
+        _config(tmp_path),
+        workspace_manager=workspace_manager,
+        workspace_service=workspace_service,
+    )
+    valid_skill = _skill_zip({"SKILL.md": _skill_md()})
+
+    first = client.put(
+        "/api/customizations/skills/my-skill",
+        files={"file": valid_skill},
+        headers=MANAGEMENT,
+    )
+    second = client.put(
+        "/api/customizations/skills/my-skill",
+        files={"file": _skill_zip({"SKILL.md": _skill_md()})},
+        headers=MANAGEMENT,
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 409
+    assert workspace_service.installed == [
+        ("zip", "my-skill", "agent-1"),
+    ]
+    assert [skill.name for skill in workspace.skills] == ["my-skill"]
+    assert (
+        workspace.events.count(
+            ("install_skill", "zip", "my-skill", "agent-1"),
+        )
+        == 1
+    )
+
+
+def test_delete_skill_removes_existing_and_returns_404_when_missing(
+    tmp_path: Path,
+):
+    workspace = _FakeWorkspace(
+        [SimpleNamespace(name="my-skill", description="Does work")],
+    )
+    client = _client(
+        _config(tmp_path),
+        workspace_manager=_FakeWorkspaceManager(workspace),
+    )
+
+    existing = client.delete(
+        "/api/customizations/skills/my-skill",
+        headers=MANAGEMENT,
+    )
+    missing = client.delete(
+        "/api/customizations/skills/my-skill",
+        headers=MANAGEMENT,
+    )
+
+    assert existing.status_code == 200
+    assert missing.status_code == 404
+    assert workspace.skills == []
+    assert (
+        workspace.events.count(
+            ("remove_skill", "my-skill", "agent-1"),
+        )
+        == 1
+    )
 
 
 def test_put_model_does_not_echo_api_key(tmp_path: Path):
