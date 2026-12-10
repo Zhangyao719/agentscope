@@ -13,6 +13,7 @@ import type {
 import { AssistantMsg, UserMsg } from '@agentscope-ai/agentscope/message';
 import type { Msg, ContentBlock } from '@agentscope-ai/agentscope/message';
 import type { ToolCallBlock, ToolResultBlock } from '@agentscope-ai/agentscope/message';
+import { newId } from '@/lib/id';
 import { useState, useCallback, useRef, useEffect, useMemo, useLayoutEffect } from 'react';
 import { toast } from 'sonner';
 
@@ -870,7 +871,7 @@ export function useMessages(
 				scheduleUpdate();
 			}
 			const optimisticId = addOptimistic(userMsg, showInConversationImmediately);
-			const requestId = observer ? undefined : crypto.randomUUID();
+			const requestId = observer ? undefined : newId();
 			const postController = requestId ? new AbortController() : undefined;
 			const startReceipt = requestId
 				? new Promise<string | null>((resolve) => {
@@ -983,7 +984,7 @@ export function useMessages(
 
 			const event: UserConfirmResultEvent = {
 				type: EventType.USER_CONFIRM_RESULT,
-				id: crypto.randomUUID(),
+				id: newId(),
 				created_at: new Date().toISOString(),
 				reply_id: replyId,
 				confirm_results: [
@@ -1127,7 +1128,7 @@ export function useMessages(
 				output: [
 					{
 						type: 'text',
-						id: crypto.randomUUID(),
+						id: newId(),
 						text: nativeResult
 							? formatAskUserOutput(nativeResult)
 							: typeof result === 'string'
@@ -1144,7 +1145,7 @@ export function useMessages(
 			};
 			const event: ExternalExecutionResultEvent = {
 				type: EventType.EXTERNAL_EXECUTION_RESULT,
-				id: crypto.randomUUID(),
+				id: newId(),
 				created_at: createdAt,
 				reply_id: replyId,
 				execution_results: [toolResult],
@@ -1224,7 +1225,7 @@ export function useMessages(
 
 			const event: UserConfirmResultEvent = {
 				type: EventType.USER_CONFIRM_RESULT,
-				id: crypto.randomUUID(),
+				id: newId(),
 				created_at: new Date().toISOString(),
 				reply_id: entry.reply_id, // worker's reply_id; backend maps it
 				confirm_results: [

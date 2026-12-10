@@ -13,6 +13,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { ArtifactDrawer } from './artifacts/ArtifactDrawer';
 import { type FileArtifact, fileChangeVersion } from './artifacts/artifacts';
+import { newId } from '@/lib/id';
 import { useFileChanges } from './artifacts/useFileChanges';
 import { WorkspaceFilesDrawer } from './artifacts/WorkspaceFilesDrawer';
 import type { GitStatus } from '@/api';
@@ -432,7 +433,7 @@ const ChatContentComponent: React.FC<ChatContentProps> = ({
 													size={'xs'}
 													onClick={() => {
 														const block: TextBlock = {
-															id: crypto.randomUUID(),
+															id: newId(),
 															type: 'text',
 															text: t(
 																'chat.maxItersExceeded.continue',

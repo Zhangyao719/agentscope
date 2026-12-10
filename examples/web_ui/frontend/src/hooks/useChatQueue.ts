@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { chatApi } from '@/api';
 import type { ChatQueueItem } from '@/api/chat';
 import { ApiError } from '@/api/client';
+import { newId } from '@/lib/id';
 
 const QUEUE_REFRESH_INTERVAL_MS = 15_000;
 const OPTIMISTIC_ITEM_PREFIX = 'optimistic:';
@@ -211,7 +212,7 @@ export function useChatQueue(
 
 	const addOptimistic = useCallback(
 		(message: Msg, shownInConversation: boolean): string => {
-			const optimisticId = `${OPTIMISTIC_ITEM_PREFIX}${crypto.randomUUID()}`;
+			const optimisticId = `${OPTIMISTIC_ITEM_PREFIX}${newId()}`;
 			localInputs.current.set(message.id, {
 				message,
 				optimisticId,
@@ -332,7 +333,7 @@ export function useChatQueue(
 			if (!replacedText) {
 				const now = new Date().toISOString();
 				const textBlock: TextBlock = {
-					id: crypto.randomUUID(),
+					id: newId(),
 					type: 'text',
 					text,
 					created_at: now,

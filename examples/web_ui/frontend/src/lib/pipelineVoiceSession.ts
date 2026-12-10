@@ -13,6 +13,7 @@ import { ApiError, type ApiScope } from '@/api/client';
 import type { InputResult } from '@/api/session';
 import type { ASRModelConfig } from '@/api/types';
 import { BrowserRealtimeASRTransport } from '@/lib/browserRealtimeASRTransport';
+import { newId } from '@/lib/id';
 import { PipelineAudioPlayer } from '@/lib/pipelineAudioPlayer';
 
 export type PipelineVoiceState =
@@ -831,7 +832,7 @@ export class PipelineVoiceSession {
 							{
 								type: 'text',
 								text,
-								id: crypto.randomUUID(),
+								id: newId(),
 								created_at: new Date().toISOString(),
 							},
 						],

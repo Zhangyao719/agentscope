@@ -1,6 +1,7 @@
 import type { AgentEvent } from '@agentscope-ai/agentscope/event';
 import type { PermissionContext } from '@agentscope-ai/agentscope/permission';
 import type { TaskContext } from '@agentscope-ai/agentscope/state';
+import { newId } from '@/lib/id';
 import {
 	Activity,
 	BookText,
@@ -1391,7 +1392,7 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 										const filePath = (file as File & { path?: string }).path;
 										if (filePath) {
 											return {
-												id: crypto.randomUUID(),
+												id: newId(),
 												type: 'data' as const,
 												source: {
 													type: 'url' as const,
@@ -1406,7 +1407,7 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 										if (file.type === 'text/plain') {
 											const text = await file.text();
 											return {
-												id: crypto.randomUUID(),
+												id: newId(),
 												type: 'text' as const,
 												text: `[File: ${file.name}]\n${text}`,
 												created_at: new Date().toISOString(),
@@ -1420,7 +1421,7 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 										}
 										const base64 = btoa(binary);
 										return {
-											id: crypto.randomUUID(),
+											id: newId(),
 											type: 'data' as const,
 											source: {
 												type: 'base64' as const,

@@ -12,6 +12,7 @@ import {
 	XIcon,
 } from 'lucide-react';
 import mime from 'mime';
+import { newId } from '@/lib/id';
 import React, {
 	useState,
 	useRef,
@@ -402,7 +403,7 @@ export const TextInput = forwardRef<TextInputRef, TextInputProps>(
 			// Add text block
 			if (value.trim()) {
 				const textBlock: TextBlock = {
-					id: crypto.randomUUID(),
+					id: newId(),
 					type: 'text',
 					text: value.trim(),
 					created_at: new Date().toISOString(),
