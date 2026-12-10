@@ -3,14 +3,9 @@
 
 import tomllib
 import logging
-from collections.abc import AsyncIterator
-from pathlib import Path
 from urllib.parse import urlsplit
 
-import aiofiles
-from agentscope.app._service import WorkspaceService
 from fastapi import FastAPI
-from fastapi import HTTPException
 
 from agentscope.mcp import (
     HttpMCPConfig,
@@ -120,51 +115,6 @@ async def mount_mcps(
             )
 
 
-async def _skill_stream(path: Path) -> AsyncIterator[bytes]:
-    """Stream a skill archive without unpacking it."""
-    async with aiofiles.open(path, "rb") as archive:
-        while chunk := await archive.read(64 * 1024):
-            yield chunk
-
-
-async def mount_skills(
-    workspace_service: WorkspaceService,
-    workspace: WorkspaceBase,
-    config: MeerkatConfig,
-    *,
-    agent_id: str,
-) -> None:
-    """Mount persisted skill ZIPs that the agent does not have yet."""
-    folder = config.price_table_path.parent / "customizations" / "skills"
-    existing = {
-        skill.name for skill in await workspace.list_skills(agent_id=agent_id)
-    }
-    for path in sorted(folder.glob("*.zip")):
-        name = path.stem
-        if name in existing:
-            continue
-        try:
-            from meerkat.surfaces.design_agent_compat.customizations import (
-                _skill_description,
-            )
-
-            _skill_description(name, path.read_bytes())
-        except (OSError, HTTPException) as exc:
-            _LOGGER.warning(
-                "Skipping unreadable or invalid skill ZIP %s: %s",
-                path,
-                exc,
-            )
-            continue
-        await workspace_service.install_skill(
-            workspace,
-            _skill_stream(path),
-            "zip",
-            name,
-            agent_id=agent_id,
-        )
-
-
 async def mount_runtime(
     app: FastAPI,
     config: MeerkatConfig,
@@ -172,7 +122,7 @@ async def mount_runtime(
     agent_id: str,
     session_id: str,
 ) -> None:
-    """Mount persisted MCPs and skills for one chat run."""
+    """Mount persisted MCPs for one chat run."""
     mcp_path = config.price_table_path.parent / "customizations" / "mcp.toml"
     clients = []
     if mcp_path.exists():
@@ -196,10 +146,4 @@ async def mount_runtime(
         clients,
         agent_id=agent_id,
         session_id=session_id,
-    )
-    await mount_skills(
-        app.state.workspace_service,
-        workspace,
-        config,
-        agent_id=agent_id,
     )

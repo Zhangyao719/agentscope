@@ -3,21 +3,16 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
-from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
-from agentscope.skill import Skill
 
 from agentscope.mcp import HttpMCPConfig, MCPClient, StdioMCPConfig
 from meerkat.config import MeerkatConfig
 from meerkat.surfaces.design_agent_compat.runtime_mounting import (
     mount_runtime,
     mount_mcps,
-    mount_skills,
     parse_mcp_config,
 )
 import test_a2a
@@ -140,112 +135,6 @@ def test_mount_mcps_skips_existing_names() -> None:
     assert workspace.added == [new]
 
 
-class RecordingSkillWorkspace:
-    """Minimal workspace that records skill listing."""
-
-    def __init__(self, existing: list[Skill]) -> None:
-        self.existing = existing
-        self.listed_with: str | None = None
-
-    async def list_skills(self, *, agent_id: str) -> list[Skill]:
-        """Return the preconfigured skills."""
-
-        self.listed_with = agent_id
-        return self.existing
-
-
-class RecordingSkillService:
-    """Minimal service that records skill installs."""
-
-    def __init__(self) -> None:
-        self.installed: list[tuple[bytes, str, str, str | None]] = []
-
-    async def install_skill(
-        self,
-        _workspace: RecordingSkillWorkspace,
-        stream: AsyncIterator[bytes],
-        archive_format: str,
-        name: str,
-        *,
-        agent_id: str | None = None,
-    ) -> None:
-        """Record the archive and installation arguments."""
-
-        content = b""
-        async for chunk in stream:
-            content += chunk
-        self.installed.append((content, archive_format, name, agent_id))
-
-
-def _skill_config(tmp_path: Path) -> MeerkatConfig:
-    return MeerkatConfig(
-        a2a_name="meerkat",
-        a2a_version="0.0.1",
-        a2a_url="http://127.0.0.1:8000",
-        caller_tokens={},
-        management_token=None,
-        nacos_url=None,
-        nacos_namespace="",
-        nacos_username=None,
-        nacos_password=None,
-        price_table_path=tmp_path / "prices.toml",
-        cny_per_usd=6.0,
-    )
-
-
-def _write_skill_zip(folder: Path, name: str) -> bytes:
-    archive = BytesIO()
-    with ZipFile(archive, "w", ZIP_DEFLATED) as zip_file:
-        zip_file.writestr(
-            f"{name}/SKILL.md",
-            f"---\nname: {name}\ndescription: Does work\n---\n".encode(),
-        )
-    content = archive.getvalue()
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{name}.zip").write_bytes(content)
-    return content
-
-
-def test_mount_skills_installs_new_customization_zips(
-    tmp_path: Path,
-) -> None:
-    """Only skill ZIP names missing from the workspace are installed."""
-
-    folder = tmp_path / "customizations" / "skills"
-    first = _write_skill_zip(folder, "first-skill")
-    second = _write_skill_zip(folder, "second-skill")
-    _write_skill_zip(folder, "existing-skill")
-    workspace = RecordingSkillWorkspace(
-        [
-            Skill(
-                name="existing-skill",
-                description="",
-                dir="",
-                markdown="",
-                updated_at=0.0,
-            ),
-        ],
-    )
-    service = RecordingSkillService()
-
-    asyncio.run(
-        mount_skills(
-            service,
-            workspace,
-            _skill_config(tmp_path),
-            agent_id="agent",
-        ),
-    )
-
-    assert workspace.listed_with == "agent"
-    assert [
-        (item[0], item[1], item[2], item[3]) for item in service.installed
-    ] == [
-        (first, "zip", "first-skill", "agent"),
-        (second, "zip", "second-skill", "agent"),
-    ]
-
-
 class RuntimeRecordingWorkspace:
     """Record mounting calls while satisfying the workspace boundary."""
 
@@ -271,13 +160,9 @@ class RuntimeRecordingWorkspace:
         self.events.append(("add_mcp", client.name, agent_id, session_id))
         return client
 
-    async def list_skills(self, *, agent_id: str) -> list[Skill]:
-        self.events.append(("list_skills", agent_id))
-        return []
-
 
 class RuntimeRecordingService:
-    """Record workspace resolution and skill installation."""
+    """Record workspace resolution for runtime mounting."""
 
     def __init__(self, events: list) -> None:
         self.events = events
@@ -300,21 +185,6 @@ class RuntimeRecordingService:
         )
         return self.workspaces[key]
 
-    async def install_skill(
-        self,
-        workspace: RuntimeRecordingWorkspace,
-        stream: AsyncIterator[bytes],
-        archive_format: str,
-        name: str,
-        *,
-        agent_id: str,
-    ) -> None:
-        async for _chunk in stream:
-            pass
-        workspace.events.append(
-            ("install_skill", archive_format, name, agent_id),
-        )
-
 
 def _write_runtime_customizations(config: MeerkatConfig) -> None:
     folder = config.price_table_path.parent / "customizations"
@@ -327,7 +197,6 @@ def _write_runtime_customizations(config: MeerkatConfig) -> None:
         """,
         encoding="utf-8",
     )
-    _write_skill_zip(folder / "skills", "runtime-skill")
 
 
 def _record_run(chat: object, events: list) -> None:
@@ -368,8 +237,6 @@ def test_http_thread_mounts_runtime_before_chat_service_run(
         ),
         ("list_mcps", "agent-1", session_id),
         ("add_mcp", "remote", "agent-1", session_id),
-        ("list_skills", "agent-1"),
-        ("install_skill", "zip", "runtime-skill", "agent-1"),
         "run",
     ]
 
@@ -400,8 +267,6 @@ def test_a2a_mounts_runtime_before_chat_service_run(
         ),
         ("list_mcps", "agent-1", session_id),
         ("add_mcp", "remote", "agent-1", session_id),
-        ("list_skills", "agent-1"),
-        ("install_skill", "zip", "runtime-skill", "agent-1"),
         "run",
     ]
 
@@ -434,37 +299,22 @@ def test_corrupted_mcp_config_does_not_block_chat(
     assert events[-1] == "run"
 
 
-def test_corrupted_skill_zip_does_not_block_startup_or_chat(
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    skill_folder = tmp_path / "customizations" / "skills"
-    skill_folder.mkdir(parents=True)
-    (skill_folder / "broken-skill.zip").write_bytes(b"not a zip")
-    with caplog.at_level(logging.WARNING):
-        client, _storage, chat = test_threads._client(tmp_path)
-    events: list = []
-    client.app.state.workspace_service = RuntimeRecordingService(events)
-    _record_run(chat, events)
-
-    response = client.post(
-        "/threads/thread-1/messages",
-        json={"text": "hello"},
-        headers=test_threads.ALICE,
-    )
-
-    assert response.status_code == 200
-    assert "Skipping unreadable or invalid skill ZIP" in caplog.text
-    assert "install_skill" not in [
-        event[0] for event in events if event != "run"
-    ]
-    assert events[-1] == "run"
-
-
 def test_mount_runtime_propagates_add_mcp_backend_error(
     tmp_path: Path,
 ) -> None:
-    config = _skill_config(tmp_path)
+    config = MeerkatConfig(
+        a2a_name="meerkat",
+        a2a_version="0.0.1",
+        a2a_url="http://127.0.0.1:8000",
+        caller_tokens={},
+        management_token=None,
+        nacos_url=None,
+        nacos_namespace="",
+        nacos_username=None,
+        nacos_password=None,
+        price_table_path=tmp_path / "prices.toml",
+        cny_per_usd=6.0,
+    )
     _write_runtime_customizations(config)
     events: list = []
     service = RuntimeRecordingService(events)
@@ -484,36 +334,6 @@ def test_mount_runtime_propagates_add_mcp_backend_error(
             mount_runtime(
                 SimpleNamespace(
                     state=SimpleNamespace(workspace_service=service),
-                ),
-                config,
-                agent_id="agent",
-                session_id="session",
-            ),
-        )
-
-
-def test_mount_runtime_propagates_install_skill_backend_error(
-    tmp_path: Path,
-) -> None:
-    config = _skill_config(tmp_path)
-    _write_runtime_customizations(config)
-    events: list = []
-
-    class FailingService(RuntimeRecordingService):
-        async def install_skill(
-            self,
-            *_args: object,
-            **_kwargs: object,
-        ) -> None:
-            raise RuntimeError("install_skill failed")
-
-    with pytest.raises(RuntimeError, match="install_skill failed"):
-        asyncio.run(
-            mount_runtime(
-                SimpleNamespace(
-                    state=SimpleNamespace(
-                        workspace_service=FailingService(events),
-                    ),
                 ),
                 config,
                 agent_id="agent",
