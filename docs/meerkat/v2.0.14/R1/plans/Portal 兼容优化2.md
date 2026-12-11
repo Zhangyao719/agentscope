@@ -48,7 +48,7 @@
 
 **Steps:**
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 
 Add to `tests/meerkat/test_customizations.py`:
 
@@ -86,13 +86,13 @@ def test_apply_customizations_ignores_prompt_file(tmp_path: Path):
     ...
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run:
 `pytest tests/meerkat/test_customizations.py -q`
 Expected: FAIL because prompt still comes from `prompt.txt`.
 
-- [ ] **Step 3: Implement `_current_agent()` and direct prompt IO**
+- [x] **Step 3: Implement `_current_agent()` and direct prompt IO**
 
 In `customizations.py`:
 
@@ -113,13 +113,13 @@ In `threads.py`:
 - Remove the prompt branch from `apply_customizations()`.
 - Keep the model branch.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run:
 `pytest tests/meerkat/test_customizations.py tests/meerkat/test_threads.py -q`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/meerkat/surfaces/design_agent_compat/customizations.py src/meerkat/surfaces/design_agent_compat/threads.py tests/meerkat/test_customizations.py tests/meerkat/test_threads.py
@@ -144,7 +144,7 @@ git commit -m "fix(meerkat): align portal prompt with agent record"
 
 **Steps:**
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 
 Add to `tests/meerkat/test_threads.py`:
 
@@ -170,13 +170,13 @@ def test_a2a_without_model_config_fails_task_and_creates_no_session():
     ...
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run:
 `pytest tests/meerkat/test_threads.py tests/meerkat/test_a2a.py -q`
 Expected: FAIL because model config is not validated before thread creation and existing sessions are not refreshed with a shared helper.
 
-- [ ] **Step 3: Implement model config helper and refresh**
+- [x] **Step 3: Implement model config helper and refresh**
 
 In `threads.py`:
 
@@ -202,13 +202,13 @@ Update:
 - A2A and Thread paths to use the same helper.
 - `customizations.py` to import and use `MEERKAT_MODEL_CREDENTIAL_ID`.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run:
 `pytest tests/meerkat/test_threads.py tests/meerkat/test_a2a.py -q`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/meerkat/surfaces/design_agent_compat/threads.py src/meerkat/surfaces/design_agent_compat/customizations.py tests/meerkat/test_threads.py tests/meerkat/test_a2a.py
@@ -227,7 +227,7 @@ git commit -m "fix(meerkat): apply global model config to a2a threads"
 
 **Steps:**
 
-- [ ] **Step 1: Update legacy contract fixtures**
+- [x] **Step 1: Update legacy contract fixtures**
 
 Update the shared test fixture to prepare the now-required global model config:
 
@@ -237,15 +237,23 @@ Update the shared test fixture to prepare the now-required global model config:
 
 Do not change production code in this task.
 
-- [ ] **Step 2: Run full Meerkat regression**
+- [x] **Step 2: Run full Meerkat regression**
 
 Run:
 `pytest tests/meerkat -q`
 Expected: PASS.
 
-- [ ] **Step 3: Verify ADR-002 is already recorded**
+- [x] **Step 3: Verify ADR-002 is already recorded**
 
 Confirm `docs/meerkat/v2.0.14/R1/ADR.md` contains the four boundary decisions:
 Agent Instruction direct, MCP append-only, Model global refresh, no Console sync.
 
 
+
+## 执行结果
+
+- Task 1 完成：`71e2eb24` + `d10da1d3`；聚焦测试 38 passed。
+- Task 2 完成：`fe9f6159` + `ec753d63`；聚焦测试 38 passed。
+- Task 3 完成：`94973670`；`tests/meerkat` 118 passed。
+- Final review fix wave 完成：`cdbd78e8`；`tests/meerkat` 123 passed。
+- ADR-002 已记录在 `docs/meerkat/v2.0.14/R1/ADR.md`。
