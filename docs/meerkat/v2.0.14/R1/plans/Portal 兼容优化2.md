@@ -217,24 +217,35 @@ git commit -m "fix(meerkat): apply global model config to a2a threads"
 
 ---
 
-### Task 3: Full regression
+### Task 3: Contract fixture update and full regression
 
 **Files:**
-- Test: existing `tests/meerkat`
+- Test: `tests/meerkat/test_design_agent_contract.py`
 
 **Interfaces:**
 - Consumes: Task 1 and Task 2 implementations.
 
 **Steps:**
 
-- [ ] **Step 1: Run full Meerkat regression**
+- [ ] **Step 1: Update legacy contract fixtures**
+
+Update the shared test fixture to prepare the now-required global model config:
+
+- write a valid `customizations/model.json`;
+- create the fixed `meerkat-model` credential;
+- provide the storage methods now consumed by prompt and model behavior.
+
+Do not change production code in this task.
+
+- [ ] **Step 2: Run full Meerkat regression**
 
 Run:
 `pytest tests/meerkat -q`
 Expected: PASS.
 
-- [ ] **Step 2: Verify ADR-002 is already recorded**
+- [ ] **Step 3: Verify ADR-002 is already recorded**
 
 Confirm `docs/meerkat/v2.0.14/R1/ADR.md` contains the four boundary decisions:
 Agent Instruction direct, MCP append-only, Model global refresh, no Console sync.
+
 
