@@ -7,6 +7,8 @@ import uvicorn
 from fastapi.middleware import Middleware
 from fastapi.middleware.cors import CORSMiddleware
 
+from redis_config import redis_options_from_env
+
 from agentscope.app import create_app, SubAgentTemplate
 from agentscope.app.channel import (
     DingTalkChannel,
@@ -48,8 +50,7 @@ if os.getenv("AMAP_API_KEY"):
     )
 
 storage = RedisStorage(
-    host="localhost",
-    port=6379,
+    **redis_options_from_env(),
 )
 
 vector_store = QdrantStore(location=":memory:")
@@ -81,8 +82,7 @@ app = create_app(
     #
     # from agentscope.app.message_bus import RedisMessageBus
     # message_bus=RedisMessageBus(
-    #     host="localhost",
-    #     port=6379,
+    #     **redis_options_from_env(),
     # ),
     workspace_manager=LocalWorkspaceManager(
         basedir=os.path.join(
