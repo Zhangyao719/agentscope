@@ -25,7 +25,11 @@ from fastapi import (
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from meerkat.config import AGENTSCOPE_USER_ID, MeerkatConfig
+from meerkat.config import (
+    AGENTSCOPE_USER_ID,
+    ANONYMOUS_A2A_CALLER,
+    MeerkatConfig,
+)
 from meerkat.surfaces.design_agent_compat.locks import thread_lock
 from meerkat.surfaces.design_agent_compat.auth import verify_caller_token
 from meerkat.surfaces.design_agent_compat.runtime_mounting import mount_runtime
@@ -142,6 +146,8 @@ async def _owned(
     *,
     create: bool,
 ) -> object:
+    if create and thread_id.startswith("a2a-"):
+        raise HTTPException(status_code=404, detail="no such thread")
     return await ensure_thread(
         request.app,
         store,
@@ -477,12 +483,17 @@ def install_threads(app: FastAPI, config: MeerkatConfig) -> None:
                     await _save_upload(upload, folder, name)
         return {"paths": [f"/workspace/attachments/{name}" for name in loaded]}
 
+    def _download_owner(thread_id: str, request: Request) -> str:
+        if config.a2a_allow_anonymous and thread_id.startswith("a2a-"):
+            return ANONYMOUS_A2A_CALLER
+        return verify_caller_token(request.headers.get("authorization"))
+
     @app.get("/threads/{thread_id}/files/{name}")
     async def download(
         thread_id: str,
         name: str,
         request: Request,
-        owner: str = Depends(verify_caller_token),
+        owner: str = Depends(_download_owner),
     ) -> FileResponse:
         async with _store(request) as store:
             await _owned(

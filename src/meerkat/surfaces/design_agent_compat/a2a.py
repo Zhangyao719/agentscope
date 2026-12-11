@@ -53,7 +53,11 @@ from agentscope.event import (
 from agentscope.message import UserMsg
 from agentscope.types import ReplyFinishedReason
 
-from meerkat.config import AGENTSCOPE_USER_ID, MeerkatConfig
+from meerkat.config import (
+    AGENTSCOPE_USER_ID,
+    ANONYMOUS_A2A_CALLER,
+    MeerkatConfig,
+)
 from meerkat.surfaces.design_agent_compat.auth import verify_caller_token
 from meerkat.surfaces.design_agent_compat.metadata import (
     ModelCall,
@@ -81,12 +85,18 @@ _EVENT_ADAPTER = TypeAdapter(
 class _CallerContextBuilder(DefaultServerCallContextBuilder):
     """Attach the authenticated caller to SDK request handlers."""
 
+    def __init__(self, config: MeerkatConfig) -> None:
+        self._config = config
+
     def build(self, request: Request) -> Any:
         """Attach the caller identity to the SDK request context."""
         context = super().build(request)
-        context.state["owner"] = verify_caller_token(
-            request.headers.get("authorization"),
-        )
+        if self._config.a2a_allow_anonymous:
+            context.state["owner"] = ANONYMOUS_A2A_CALLER
+        else:
+            context.state["owner"] = verify_caller_token(
+                request.headers.get("authorization"),
+            )
         return context
 
 
@@ -479,7 +489,7 @@ class MeerkatA2AExecutor(AgentExecutor):
 
 def _agent_card(config: MeerkatConfig) -> AgentCard:
     """Build the public design-agent compatible AgentCard."""
-    return AgentCard(
+    card = AgentCard(
         name=config.a2a_name,
         description="AgentScope agent exposed by Meerkat",
         version=config.a2a_version,
@@ -505,6 +515,12 @@ def _agent_card(config: MeerkatConfig) -> AgentCard:
             ),
         ],
     )
+    if not config.a2a_allow_anonymous:
+        card.security_schemes["bearer"].http_auth_security_scheme.scheme = (
+            "bearer"
+        )
+        card.security_requirements.add().schemes["bearer"].SetInParent()
+    return card
 
 
 def install_a2a(app: FastAPI, config: MeerkatConfig) -> None:
@@ -513,7 +529,7 @@ def install_a2a(app: FastAPI, config: MeerkatConfig) -> None:
     store = _MeerkatTaskStore(
         config.price_table_path.parent / "meerkat.sqlite",
     )
-    context_builder = _CallerContextBuilder()
+    context_builder = _CallerContextBuilder(config)
     handler = DefaultRequestHandler(
         agent_executor=MeerkatA2AExecutor(config, app),
         task_store=store,

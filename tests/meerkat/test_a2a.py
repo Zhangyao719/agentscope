@@ -17,7 +17,9 @@ from agentscope.types import ReplyFinishedReason
 from types import SimpleNamespace
 from uuid import uuid4
 from meerkat import MeerkatConfig, create_meerkat_app
-from meerkat.config import AGENTSCOPE_USER_ID
+from meerkat.config import AGENTSCOPE_USER_ID, ANONYMOUS_A2A_CALLER
+from meerkat.surfaces.design_agent_compat.a2a import _thread_id
+from meerkat.surfaces.design_agent_compat.threads import _disk_segment
 
 MEERKAT_MODEL_CREDENTIAL_ID = "meerkat-model"
 from meerkat.surfaces.design_agent_compat.metadata import (
@@ -27,7 +29,7 @@ from meerkat.surfaces.design_agent_compat.metadata import (
 from meerkat.surfaces.design_agent_compat.a2a import MeerkatA2AExecutor
 
 
-def _config(tmp_path: Path) -> MeerkatConfig:
+def _config(tmp_path: Path, *, anonymous: bool = False) -> MeerkatConfig:
     return MeerkatConfig(
         a2a_name="meerkat",
         a2a_version="0.0.1",
@@ -40,6 +42,7 @@ def _config(tmp_path: Path) -> MeerkatConfig:
         nacos_password=None,
         price_table_path=tmp_path / "prices.toml",
         cny_per_usd=6.0,
+        a2a_allow_anonymous=anonymous,
     )
 
 
@@ -210,6 +213,7 @@ def _app(
     tmp_path: Path,
     *,
     model: bool = True,
+    anonymous: bool = False,
 ) -> tuple[FastAPI, _Storage, _ChatService]:
     (tmp_path / "prices.toml").write_text(
         '[models."qwen-plus"]\n'
@@ -228,12 +232,12 @@ def _app(
     app.state.workspace_service = _WorkspaceService()
     if model:
         _set_model(tmp_path, storage)
-    create_meerkat_app(app, _config(tmp_path))
+    create_meerkat_app(app, _config(tmp_path, anonymous=anonymous))
     return app, storage, chat
 
 
-def _client(tmp_path: Path) -> TestClient:
-    app, _, _ = _app(tmp_path)
+def _client(tmp_path: Path, *, anonymous: bool = False) -> TestClient:
+    app, _, _ = _app(tmp_path, anonymous=anonymous)
     return TestClient(app)
 
 
@@ -305,6 +309,10 @@ def test_agent_card_is_public_and_has_design_agent_shape(tmp_path: Path):
     ]
     assert card["defaultInputModes"] == ["text/plain"]
     assert card["defaultOutputModes"] == ["text/plain"]
+    assert card["securitySchemes"]["bearer"]["httpAuthSecurityScheme"] == {
+        "scheme": "bearer"
+    }
+    assert card["securityRequirements"] == [{"schemes": {"bearer": {}}}]
 
 
 def test_send_message_requires_bearer_token(tmp_path: Path):
@@ -319,6 +327,120 @@ def test_send_message_requires_bearer_token(tmp_path: Path):
     assert missing.status_code == 401
     assert invalid.status_code == 401
     assert "wrong" not in invalid.text
+
+
+def test_anonymous_mode_shares_caller_and_omits_card_security(
+    tmp_path: Path,
+):
+    client = _client(tmp_path, anonymous=True)
+    card = client.get("/.well-known/agent-card.json").json()
+
+    sent = client.post(
+        "/a2a",
+        json=_message(),
+        headers={"A2A-Version": "1.0"},
+    )
+    task = sent.json()["result"]["task"]
+    fetched = client.post(
+        "/a2a",
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "GetTask",
+            "params": {"id": task["id"]},
+        },
+        headers=_headers("bob-token"),
+    )
+    listed = client.post(
+        "/a2a",
+        json={
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "ListTasks",
+            "params": {},
+        },
+        headers={"A2A-Version": "1.0"},
+    )
+    streamed = client.post(
+        "/a2a",
+        json={**_message(), "id": 4, "method": "SendStreamingMessage"},
+        headers={"A2A-Version": "1.0", "Accept": "text/event-stream"},
+    )
+
+    assert not card.get("securitySchemes")
+    assert not card.get("securityRequirements")
+    assert sent.status_code == 200
+    assert fetched.json()["result"]["id"] == task["id"]
+    assert listed.json()["result"]["tasks"]
+    assert streamed.status_code == 200
+    assert "TASK_STATE_COMPLETED" in streamed.text
+
+
+def test_anonymous_files_are_public_but_ordinary_threads_stay_private(
+    tmp_path: Path,
+):
+    client = _client(tmp_path, anonymous=True)
+    sent = client.post(
+        "/a2a",
+        json=_message(),
+        headers={"A2A-Version": "1.0"},
+    )
+    assert sent.status_code == 200
+    thread_id = _thread_id(ANONYMOUS_A2A_CALLER, "context-1")
+    files = (
+        tmp_path
+        / "meerkat-threads"
+        / ANONYMOUS_A2A_CALLER
+        / _disk_segment(thread_id)
+        / "workspace"
+        / "files"
+    )
+    files.mkdir(parents=True)
+    (files / "card%2Etxt").write_bytes(b"card")
+
+    anonymous_file = client.get(
+        f"/threads/{thread_id}/files/card.txt",
+    )
+    ordinary_message = client.post(
+        "/threads/plain/messages",
+        json={"text": "hello"},
+    )
+    ordinary_file = client.get("/threads/plain/files/card.txt")
+
+    assert anonymous_file.status_code == 200, anonymous_file.text
+    assert anonymous_file.content == b"card"
+    assert ordinary_message.status_code == 401
+    assert ordinary_file.status_code == 401
+
+
+def test_previous_authenticated_a2a_tasks_stay_private(tmp_path: Path):
+    authenticated = _client(tmp_path)
+    task_id = _send(authenticated, _message())["result"]["task"]["id"]
+    anonymous = _client(tmp_path, anonymous=True)
+
+    fetched = anonymous.post(
+        "/a2a",
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "GetTask",
+            "params": {"id": task_id},
+        },
+        headers={"A2A-Version": "1.0"},
+    )
+    listed = anonymous.post(
+        "/a2a",
+        json={
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "ListTasks",
+            "params": {},
+        },
+        headers={"A2A-Version": "1.0"},
+    )
+
+    assert "result" not in fetched.json()
+    assert listed.json()["result"]["tasks"] == []
 
 
 def test_send_message_accepts_only_text_parts(tmp_path: Path):

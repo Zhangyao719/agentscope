@@ -14,6 +14,7 @@ def _env(tmp_path: Path) -> dict[str, str]:
         "MEERKAT_A2A_NAME": "concept-positioning-agent",
         "MEERKAT_A2A_VERSION": "1.0.0",
         "MEERKAT_A2A_URL": "http://fde.meerkatai.cn:18765",
+        "MEERKAT_A2A_ALLOW_ANONYMOUS": "true",
         "MEERKAT_CALLER_TOKENS": json.dumps({"caller-token": "portal"}),
         "MEERKAT_MANAGEMENT_TOKEN": "management-token",
         "MEERKAT_NACOS_URL": "https://arc.meerkatai.cn",
@@ -32,6 +33,7 @@ def test_config_from_env_uses_all_deployment_values(tmp_path: Path) -> None:
     assert config.a2a_name == "concept-positioning-agent"
     assert config.a2a_version == "1.0.0"
     assert config.a2a_url == "http://fde.meerkatai.cn:18765"
+    assert config.a2a_allow_anonymous is True
     assert config.caller_tokens == {"caller-token": "portal"}
     assert config.management_token == "management-token"
     assert config.nacos_url == "https://arc.meerkatai.cn"
@@ -59,4 +61,26 @@ def test_a2a_url_must_be_an_origin(tmp_path: Path) -> None:
     env["MEERKAT_A2A_URL"] = "http://fde.meerkatai.cn:18765/a2a"
 
     with pytest.raises(ValueError, match="MEERKAT_A2A_URL"):
+        meerkat_config_from_env(env)
+
+
+def test_a2a_allow_anonymous_defaults_to_false(tmp_path: Path) -> None:
+    """Anonymous A2A access stays off unless explicitly enabled."""
+    env = _env(tmp_path)
+    del env["MEERKAT_A2A_ALLOW_ANONYMOUS"]
+
+    config = meerkat_config_from_env(env)
+
+    assert config.a2a_allow_anonymous is False
+
+
+def test_a2a_allow_anonymous_is_a_strict_bool(tmp_path: Path) -> None:
+    """Only true/false are accepted for this security switch."""
+    env = _env(tmp_path)
+    env["MEERKAT_A2A_ALLOW_ANONYMOUS"] = "yes"
+
+    with pytest.raises(
+        ValueError,
+        match="MEERKAT_A2A_ALLOW_ANONYMOUS must be true or false",
+    ):
         meerkat_config_from_env(env)

@@ -324,6 +324,20 @@ def test_post_message_creates_thread_and_returns_design_agent_shape(
     assert (runtime_user_id, agent_id, session_id) in storage.sessions
 
 
+def test_a2a_thread_prefix_is_reserved_from_ordinary_api(tmp_path: Path):
+    client, storage, chat = _client(tmp_path)
+
+    response = client.post(
+        "/threads/a2a-reserved/messages",
+        json={"text": "hello"},
+        headers=ALICE,
+    )
+
+    assert response.status_code == 404
+    assert storage.sessions == {}
+    assert chat.calls == []
+
+
 def test_length_reply_returns_deliverable_response(tmp_path: Path):
     client, _, chat = _client(tmp_path)
     chat.finished_reason = ReplyFinishedReason.LENGTH

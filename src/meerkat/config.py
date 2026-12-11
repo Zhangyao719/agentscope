@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 
 AGENTSCOPE_USER_ID = "meerkat"
+ANONYMOUS_A2A_CALLER = "a2a-anonymous"
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,7 @@ class MeerkatConfig:
     nacos_password: str | None
     price_table_path: Path
     cny_per_usd: float
+    a2a_allow_anonymous: bool = False
 
 
 def _required(env: Mapping[str, str], key: str) -> str:
@@ -74,6 +76,13 @@ def _caller_tokens(env: Mapping[str, str]) -> dict[str, str]:
     return result
 
 
+def _strict_bool(env: Mapping[str, str], key: str) -> bool:
+    value = env.get(key, "false").strip().lower()
+    if value not in {"true", "false"}:
+        raise ValueError(f"{key} must be true or false")
+    return value == "true"
+
+
 def meerkat_config_from_env(
     env: Mapping[str, str] | None = None,
 ) -> MeerkatConfig:
@@ -115,4 +124,8 @@ def meerkat_config_from_env(
         nacos_password=env.get("MEERKAT_NACOS_PASSWORD") or None,
         price_table_path=Path(price_table),
         cny_per_usd=cny_per_usd,
+        a2a_allow_anonymous=_strict_bool(
+            env,
+            "MEERKAT_A2A_ALLOW_ANONYMOUS",
+        ),
     )
