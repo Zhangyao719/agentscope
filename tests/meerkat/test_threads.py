@@ -225,6 +225,25 @@ class _BlockingChatService(_ChatService):
         await super().run(user_id, session_id, agent_id, input_msg)
 
 
+class _InstrumentedStorage(_Storage):
+    def __init__(self) -> None:
+        super().__init__()
+        self.events: list[str] = []
+        self.credential_read_started = asyncio.Event()
+
+    async def get_credential(self, user_id: str, credential_id: str):
+        if credential_id == MEERKAT_MODEL_CREDENTIAL_ID:
+            self.events.append("credential-read-start")
+            self.credential_read_started.set()
+            await asyncio.sleep(0)
+            self.events.append("credential-read-end")
+        return await super().get_credential(user_id, credential_id)
+
+    async def upsert_credential(self, user_id: str, credential_data):
+        self.events.append("credential-write")
+        return await super().upsert_credential(user_id, credential_data)
+
+
 class _SessionService:
     async def get_session_status(self, *_args: object) -> str:
         return "idle"
@@ -522,6 +541,47 @@ def test_thread_does_not_mutate_session_when_model_config_becomes_unavailable(
     assert session.state is before_state
     assert storage.session_upserts == before_upserts
     assert len(chat.calls) == 1
+
+
+def test_model_read_serializes_credential_lookup_with_portal_put(
+    tmp_path: Path,
+):
+    storage = _InstrumentedStorage()
+    _set_model(tmp_path, storage)
+    chat = _ChatService(storage, _config(tmp_path))
+    app = _make_app(tmp_path, storage, chat)
+
+    async def run() -> None:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            read_task = asyncio.create_task(
+                client.post(
+                    "/threads/thread-1/messages",
+                    json={"text": "hello"},
+                    headers=ALICE,
+                ),
+            )
+            await storage.credential_read_started.wait()
+            write_task = asyncio.create_task(
+                client.put(
+                    "/admin/customizations/model",
+                    json={
+                        "model": "qwen-plus-v2",
+                        "base_url": "https://api.example.com/v2",
+                        "api_key": "secret-api-key-v2",
+                    },
+                ),
+            )
+            await asyncio.gather(read_task, write_task)
+
+    asyncio.run(run())
+    first_read = storage.events.index("credential-read-start")
+    second_read = storage.events.index("credential-read-end")
+    write = storage.events.index("credential-write")
+    assert first_read < second_read
+    assert write > second_read
 
 
 def test_customizations_apply_on_new_app_instance(tmp_path: Path):

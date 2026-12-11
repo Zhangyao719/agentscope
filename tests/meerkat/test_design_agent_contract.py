@@ -233,12 +233,12 @@ class _Storage:
         self,
         owner: str,
         agent: AgentRecord,
-    ) -> AgentRecord:
+    ) -> str:
         agents = self.agents.setdefault(owner, [])
         self.agents[owner] = [
             current if current.id != agent.id else agent for current in agents
         ]
-        return agent
+        return agent.id
 
     async def get_credential(
         self,

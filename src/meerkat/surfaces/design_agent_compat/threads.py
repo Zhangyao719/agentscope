@@ -186,51 +186,52 @@ async def ensure_thread(
 
 async def _chat_model_config(app: FastAPI) -> ChatModelConfig:
     """Resolve and validate the persisted global Meerkat chat model."""
-    config: MeerkatConfig = app.state.meerkat_config
-    model_path = (
-        config.price_table_path.parent / "customizations" / "model.json"
-    )
-    try:
-        settings = json.loads(model_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Meerkat model configuration is unavailable",
-        ) from exc
-    if not isinstance(settings, dict):
-        raise HTTPException(
-            status_code=503,
-            detail="Meerkat model configuration is unavailable",
+    async with app.state.meerkat_customization_lock:
+        config: MeerkatConfig = app.state.meerkat_config
+        model_path = (
+            config.price_table_path.parent / "customizations" / "model.json"
         )
-    model = settings.get("model")
-    credential_id = settings.get("credential_id")
-    model_type = settings.get("type", "openai_credential")
-    if (
-        not isinstance(model, str)
-        or not model.strip()
-        or credential_id != MEERKAT_MODEL_CREDENTIAL_ID
-        or model_type != "openai_credential"
-    ):
-        raise HTTPException(
-            status_code=503,
-            detail="Meerkat model configuration is unavailable",
+        try:
+            settings = json.loads(model_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Meerkat model configuration is unavailable",
+            ) from exc
+        if not isinstance(settings, dict):
+            raise HTTPException(
+                status_code=503,
+                detail="Meerkat model configuration is unavailable",
+            )
+        model = settings.get("model")
+        credential_id = settings.get("credential_id")
+        model_type = settings.get("type", "openai_credential")
+        if (
+            not isinstance(model, str)
+            or not model.strip()
+            or credential_id != MEERKAT_MODEL_CREDENTIAL_ID
+            or model_type != "openai_credential"
+        ):
+            raise HTTPException(
+                status_code=503,
+                detail="Meerkat model configuration is unavailable",
+            )
+        model = model.strip()
+        credential = await app.state.storage.get_credential(
+            AGENTSCOPE_USER_ID,
+            credential_id,
         )
-    model = model.strip()
-    credential = await app.state.storage.get_credential(
-        AGENTSCOPE_USER_ID,
-        credential_id,
-    )
-    if credential is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Meerkat model configuration is unavailable",
+        if credential is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Meerkat model configuration is unavailable",
+            )
+        return ChatModelConfig(
+            type=model_type,
+            credential_id=credential_id,
+            model=model,
+            parameters={},
         )
-    return ChatModelConfig(
-        type=model_type,
-        credential_id=credential_id,
-        model=model,
-        parameters={},
-    )
 
 
 async def apply_customizations(

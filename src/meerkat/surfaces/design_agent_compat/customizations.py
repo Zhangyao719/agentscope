@@ -24,7 +24,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pydantic import SecretStr
 
 from meerkat.config import AGENTSCOPE_USER_ID, MeerkatConfig
@@ -54,6 +54,20 @@ class CustomizationConfig(BaseModel):
     model: str = Field(min_length=1)
     base_url: str | None = Field(default=None, min_length=1)
     api_key: str = Field(min_length=1)
+
+    @field_validator("model", "api_key")
+    @classmethod
+    def validate_required(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("must not be blank")
+        return value
 
 
 class CustomizationModelStatus(BaseModel):
@@ -269,8 +283,6 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
                 ),
             )
             status = request.app.state.meerkat_customization_status
-            status.model.model = body.model
-            status.model.base_url = body.base_url
             _write(
                 folder / "model.json",
                 json.dumps(
@@ -282,6 +294,8 @@ def install_customizations(app: FastAPI, config: MeerkatConfig) -> None:
                     },
                 ).encode("utf-8"),
             )
+            status.model.model = body.model
+            status.model.base_url = body.base_url
         return CustomizationUpdate()
 
     @router.put("/prompt", response_model=CustomizationUpdate)

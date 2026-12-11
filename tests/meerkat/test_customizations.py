@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 import json
+import pytest
 
 from agentscope.app.storage import AgentData, AgentRecord
 from meerkat import MeerkatConfig, create_meerkat_app
@@ -484,6 +485,69 @@ def test_put_model_does_not_echo_api_key(tmp_path: Path):
         "base_url": "https://api.example.com",
     }
     assert "secret-api-key" not in status.text
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("model", "   "),
+        ("base_url", "   "),
+        ("api_key", "   "),
+    ],
+)
+def test_put_model_rejects_whitespace_only_values(
+    tmp_path: Path,
+    field: str,
+    value: str,
+):
+    storage = _CredentialStorage()
+    client = _client(_config(tmp_path), storage)
+    body = {
+        "model": "qwen-plus",
+        "base_url": "https://api.example.com",
+        "api_key": "secret-api-key",
+    }
+    body[field] = value
+
+    response = client.put(
+        "/api/customizations/model",
+        json=body,
+        headers=MANAGEMENT,
+    )
+
+    assert response.status_code == 422
+    status = client.get("/api/customizations", headers=MANAGEMENT)
+    assert status.json()["model"] == {"model": "", "base_url": None}
+    assert not storage.credentials
+    assert not (tmp_path / "customizations" / "model.json").exists()
+
+
+def test_put_model_does_not_update_status_when_file_write_fails(
+    tmp_path: Path,
+    monkeypatch,
+):
+    storage = _CredentialStorage()
+    app = _make_app(_config(tmp_path), storage)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    def fail_write(path, content: bytes) -> None:
+        raise OSError("model file write failed")
+
+    monkeypatch.setattr(customizations, "_write", fail_write)
+
+    response = client.put(
+        "/api/customizations/model",
+        json={
+            "model": "qwen-plus",
+            "base_url": "https://api.example.com",
+            "api_key": "secret-api-key",
+        },
+        headers=MANAGEMENT,
+    )
+
+    assert response.status_code == 500
+    status = client.get("/api/customizations", headers=MANAGEMENT)
+    assert status.json()["model"] == {"model": "", "base_url": None}
 
 
 def test_put_model_serializes_credential_and_file_writes(
