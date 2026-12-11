@@ -110,3 +110,56 @@ Meerkat 的 A2A 实际要求 Bearer caller token，但 AgentCard 未声明 secur
 - Portal 调试台可以在匿名模式下免 Token 调用 A2A。
 - 匿名模式所有 A2A 客户端共享 task/file 空间，必须只在可信网络启用。
 - 普通 Thread API 的安全边界不变。
+
+## ADR-004: 多 Agent 共用一个 Redis 实例，按 logical DB 隔离
+
+**状态：** 已接受
+
+**日期：** 2026-12-11
+
+### 背景上下文
+
+同一台 RTX 上要再部署两个独立的 Meerkat / AgentScope Agent。三个 Agent 都是
+宿主机进程，各自有独立的后端、Web Console、A2A endpoint 和 Nacos `agentName`。
+
+`examples/agent_service/main.py` 把 `RedisStorage` 硬编码为 `localhost:6379`，
+默认使用 logical DB `0`。Meerkat 固定 `AGENTSCOPE_USER_ID = "meerkat"`，并要求数据库
+中当前用户恰好一个 Agent。多个 Agent 共用同一个 logical DB，会互相看到 agent、
+session、credential 和 MCP 数据，直接破坏 Meerkat 的单 Agent 约束。
+
+### 决策
+
+1. 三个 Agent 共用现有的 `meerkat-agentscope-redis` 容器，每个 Agent 独占一个
+   logical DB：`product-definition-moat` 用 `db 0`，`technical-concept-agent` 用
+   `db 1`，`triz-agent` 用 `db 2`。
+2. `RedisStorage` 的连接参数从环境变量读取。`AGENTSCOPE_REDIS_DB` 必填，缺失、
+   非整数或不在 `0 <= db <= 15` 时服务启动失败，不回落到 `db=0`。解析逻辑放在
+   `examples/agent_service/redis_config.py`，不修改 `src/agentscope/` 内核。
+3. Redis 容器由唯一一个 `start-redis.sh` 启动，各 Agent 的 `start.sh` 只检查
+   Redis 是否在运行。开机自启只保留一条 crontab 入口，由 `start-all.sh` 串行编排。
+4. Web Console 以 `--strictPort` 启动，端口被占用时直接失败。
+5. 以后如果启用 `RedisMessageBus`，必须传入同一个 Agent 对应的 `db`。
+
+### 被否决的方案
+
+- **每个 Agent 一个 Redis 容器**：故障域和备份完全独立，但多两个容器、端口、
+  数据卷和内存占用，当前单机三 Agent 的规模不值得。需要独立备份、独立故障域
+  或独立权限时再升级到这个方案。
+- **同一个 logical DB，靠 namespace 隔离**：例如每个 Agent 使用不同的
+  `AGENTSCOPE_USER_ID` 或 key prefix。Meerkat 的用户空间是写死的常量，单 Agent
+  约束也依赖它，改动面大且容易引入跨 Agent 可见性。
+- **Redis Cluster**：基本不支持 `SELECT db`，与 logical DB 方案不兼容；当前 RTX
+  是单机 Redis 7，不属于本次目标。
+
+### 影响与后果
+
+- 部署改动小：只有一个 Redis 容器，三个 Agent 只差 `AGENTSCOPE_REDIS_DB` 和端口。
+- logical DB 只是 keyspace 隔离，不隔离内存、CPU、连接数和故障域。Redis 故障会
+  同时影响三个 Agent，一个 Agent 的 Redis 负载也可能影响其它两个。
+- 备份是实例级：`BGSAVE` / AOF 包含三个 Agent 的数据，无法按 Agent 独立备份或
+  恢复，备份校验必须分别检查 `db 0`、`db 1`、`db 2`。
+- `FLUSHALL` 会清空三个 Agent 的数据，属于高危操作。
+- `AGENTSCOPE_REDIS_DB` 必填意味着升级现有实例之前必须先补
+  `AGENTSCOPE_REDIS_DB=0`，否则现有 Agent 会启动失败。
+- 以后如果要按 Agent 独立备份或扩到多机，需要迁移到独立 Redis 实例，logical DB
+  编号不能直接沿用。
