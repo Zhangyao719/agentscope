@@ -82,3 +82,31 @@ Portal 兼容优化1 已把 skills 统一到 workspace。剩余三项配置需�
 - Portal 的 MCP 和 Model 是兼容层专用配置，不改变 Console 的会话级状态。
 - Model 修改会影响所有 A2A / Thread session 的下一次 run。
 - 无可用模型配置时，请求在创建 session / thread 前失败。
+
+## ADR-003: A2A 匿名免鉴权调试开关
+
+**状态：** 已接受
+
+**日期：** 2026-12-11
+
+### 背景上下文
+
+Portal A2A 调试台通过 AgentCard 的 `securityRequirements` 判断是否需要认证。
+Meerkat 的 A2A 实际要求 Bearer caller token，但 AgentCard 未声明 security，
+导致 Portal 不提示 Token、裸调实例后被 401。
+
+### 决策
+
+1. 新增 `MEERKAT_A2A_ALLOW_ANONYMOUS`，默认 `false`。
+2. 默认模式保持 Bearer 鉴权，AgentCard 声明 bearer security。
+3. 匿名模式所有 A2A 客户端统一使用 `a2a-anonymous` 身份。
+4. 匿名模式 AgentCard 不声明 `securitySchemes` / `securityRequirements`。
+5. 匿名文件访问仅限 `a2a-` 前缀线程。
+6. 普通 Thread API 仍要求 caller token，且不能创建 `a2a-` 前缀线程。
+7. 旧 authenticated A2A task / 文件按 owner 隔离，匿名身份不可见。
+
+### 影响与后果
+
+- Portal 调试台可以在匿名模式下免 Token 调用 A2A。
+- 匿名模式所有 A2A 客户端共享 task/file 空间，必须只在可信网络启用。
+- 普通 Thread API 的安全边界不变。
