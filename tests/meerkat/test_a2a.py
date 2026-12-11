@@ -443,6 +443,33 @@ def test_previous_authenticated_a2a_tasks_stay_private(tmp_path: Path):
     assert listed.json()["result"]["tasks"] == []
 
 
+def test_previous_authenticated_a2a_files_stay_private(tmp_path: Path):
+    authenticated = _client(tmp_path)
+    _send(authenticated, _message())
+    thread_id = _thread_id("alice", "context-1")
+    files = (
+        tmp_path
+        / "meerkat-threads"
+        / "alice"
+        / _disk_segment(thread_id)
+        / "workspace"
+        / "files"
+    )
+    files.mkdir(parents=True)
+    (files / "card%2Etxt").write_bytes(b"card")
+    anonymous = _client(tmp_path, anonymous=True)
+
+    leaked = anonymous.get(f"/threads/{thread_id}/files/card.txt")
+    authorized = authenticated.get(
+        f"/threads/{thread_id}/files/card.txt",
+        headers={"Authorization": "Bearer caller-token"},
+    )
+
+    assert leaked.status_code == 404
+    assert authorized.status_code == 200
+    assert authorized.content == b"card"
+
+
 def test_send_message_accepts_only_text_parts(tmp_path: Path):
     client = _client(tmp_path)
     valid = _send(client, _message())
