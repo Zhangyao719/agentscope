@@ -15,6 +15,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from agentscope.app.storage import AgentData, AgentRecord
+from agentscope.credential import OpenAICredential
 from agentscope.message import AssistantMsg
 from agentscope.skill import Skill
 from agentscope.types import ReplyFinishedReason
@@ -28,6 +30,9 @@ BOB = {"Authorization": "Bearer bob-token"}
 MANAGEMENT = {"Authorization": "Bearer management-token"}
 USAGE_URN = "urn:design-agent:a2a:usage:v1"
 PROGRESS_URN = "urn:design-agent:a2a:progress:v1"
+MEERKAT_MODEL = "contract-model"
+MEERKAT_MODEL_BASE_URL = "https://model.example.com/v1"
+MEERKAT_MODEL_CREDENTIAL_ID = "meerkat-model"
 MCP_TOML = """[servers.remote]
 transport = "http"
 url = "https://example.com/mcp"
@@ -38,6 +43,19 @@ url = "https://example.com/mcp"
 
 
 def _config(tmp_path: Path) -> MeerkatConfig:
+    customization_dir = tmp_path / "customizations"
+    customization_dir.mkdir()
+    (customization_dir / "model.json").write_text(
+        json.dumps(
+            {
+                "type": "openai_credential",
+                "model": MEERKAT_MODEL,
+                "base_url": MEERKAT_MODEL_BASE_URL,
+                "credential_id": MEERKAT_MODEL_CREDENTIAL_ID,
+            },
+        ),
+        encoding="utf-8",
+    )
     return MeerkatConfig(
         a2a_name="meerkat",
         a2a_version="0.0.1",
@@ -176,14 +194,67 @@ def test_a2a_streaming_carries_usage_and_progress_metadata(
 
 class _Storage:
     def __init__(self) -> None:
-        self.agents: dict[str, list[SimpleNamespace]] = {
-            AGENTSCOPE_USER_ID: [SimpleNamespace(id="agent-1")],
+        self.agents: dict[str, list[AgentRecord]] = {
+            AGENTSCOPE_USER_ID: [
+                AgentRecord(
+                    id="agent-1",
+                    user_id=AGENTSCOPE_USER_ID,
+                    data=AgentData(id="agent-1", name="meerkat"),
+                ),
+            ],
+        }
+        self.credentials: dict[str, dict[str, OpenAICredential]] = {
+            AGENTSCOPE_USER_ID: {
+                MEERKAT_MODEL_CREDENTIAL_ID: OpenAICredential(
+                    id=MEERKAT_MODEL_CREDENTIAL_ID,
+                    name="Meerkat model",
+                    api_key="contract-api-key",
+                    base_url=MEERKAT_MODEL_BASE_URL,
+                ),
+            },
         }
         self.sessions: dict[tuple[str, str, str], SimpleNamespace] = {}
         self.messages: dict[tuple[str, str, str], AssistantMsg] = {}
 
-    async def list_agents(self, owner: str) -> list[SimpleNamespace]:
+    async def list_agents(self, owner: str) -> list[AgentRecord]:
         return self.agents[owner]
+
+    async def get_agent(
+        self,
+        owner: str,
+        agent_id: str,
+    ) -> AgentRecord | None:
+        return next(
+            (agent for agent in self.agents[owner] if agent.id == agent_id),
+            None,
+        )
+
+    async def upsert_agent(
+        self,
+        owner: str,
+        agent: AgentRecord,
+    ) -> AgentRecord:
+        agents = self.agents.setdefault(owner, [])
+        self.agents[owner] = [
+            current if current.id != agent.id else agent for current in agents
+        ]
+        return agent
+
+    async def get_credential(
+        self,
+        owner: str,
+        credential_id: str,
+    ) -> OpenAICredential | None:
+        return self.credentials.get(owner, {}).get(credential_id)
+
+    async def upsert_credential(
+        self,
+        owner: str,
+        credential_data: OpenAICredential,
+    ) -> str:
+        credentials = self.credentials.setdefault(owner, {})
+        credentials[credential_data.id] = credential_data
+        return credential_data.id
 
     async def upsert_session(
         self,
