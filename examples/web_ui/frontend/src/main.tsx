@@ -1,3 +1,5 @@
+import './lib/crypto-random-uuid-polyfill';
+
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
