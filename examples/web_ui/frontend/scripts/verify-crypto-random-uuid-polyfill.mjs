@@ -38,6 +38,14 @@ try {
 	if (!uuidPattern.test(globalThis.crypto.randomUUID())) {
 		throw new Error('Math.random fallback did not generate a UUID v4');
 	}
+
+	Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });
+	await import(
+		`data:text/javascript;charset=utf-8,${encodeURIComponent(output)}#undefined-crypto`
+	);
+	if (!uuidPattern.test(globalThis.crypto.randomUUID())) {
+		throw new Error('polyfill did not install without globalThis.crypto');
+	}
 } finally {
 	Object.defineProperty(globalThis, 'crypto', originalCrypto);
 }

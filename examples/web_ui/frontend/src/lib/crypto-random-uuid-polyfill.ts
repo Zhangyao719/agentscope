@@ -21,6 +21,9 @@ export function installCryptoRandomUUID(): void {
 	if (typeof globalThis.crypto?.randomUUID === 'function') {
 		return;
 	}
+	if (!globalThis.crypto) {
+		Object.defineProperty(globalThis, 'crypto', { value: {}, configurable: true });
+	}
 	Object.defineProperty(globalThis.crypto, 'randomUUID', {
 		value: randomUUID,
 		configurable: true,
