@@ -1,6 +1,6 @@
 # Portal 兼容优化 1 Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Fix non-secure-context message sending and unify Portal and Console skills in one workspace while preserving the Portal route contract.
 
@@ -18,7 +18,7 @@
 - Keep `/api/customizations` public for Portal; keep `/admin/customizations` protected by management token.
 - Keep skill `description` at 1 to 1024 characters.
 - Do not introduce a frontend test framework or a third skill persistence format.
-- Reference the GitHub issue created for the two online defects in each fix commit as `(#<issue-number>)`.
+- Reference the GitHub issue created for the two online defects in each fix commit as `(#1)`.
 
 ## Review Focus
 
@@ -47,7 +47,7 @@
 - Produces: `export function newId(): string`.
 - Consumes: `UploadContext.newTaskId()` becomes `upload-${newId()}`.
 
-- [ ] **Step 1: Run the failing helper self-check**
+- [x] **Step 1: Run the failing helper self-check**
 
 From `examples/web_ui/frontend`, run:
 
@@ -57,11 +57,11 @@ node --experimental-strip-types --input-type=module -e "Object.defineProperty(gl
 
 Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `./src/lib/id.ts`.
 
-- [ ] **Step 2: Add `newId()` and replace all direct callers**
+- [x] **Step 2: Add `newId()` and replace all direct callers**
 
 Create `src/lib/id.ts` with the helper from the design. Replace all 16 unprotected `crypto.randomUUID()` calls with `newId()` and collapse `UploadContext.newTaskId()` to `upload-${newId()}`. Do not change any caller's business logic.
 
-- [ ] **Step 3: Run the TypeScript build**
+- [x] **Step 3: Run the TypeScript build**
 
 From `examples/web_ui/frontend`, run:
 
@@ -71,7 +71,7 @@ npm run build
 
 Expected: exit code 0.
 
-- [ ] **Step 4: Run the fallback self-check**
+- [x] **Step 4: Run the fallback self-check**
 
 Repeat the command from Step 1.
 
@@ -89,7 +89,7 @@ Expected: exit code 0 and a non-empty id. The command intentionally replaces glo
 - Consumes: `workspace.list_skills(agent_id=agent_id)` and `workspace.remove_skill(name, agent_id=agent_id)`.
 - Produces: live GET skills mapping, PUT add-if-absent with 409, DELETE with 404.
 
-- [ ] **Step 1: Write failing customizations tests**
+- [x] **Step 1: Write failing customizations tests**
 
 In `tests/meerkat/test_customizations.py`, install a fake workspace manager and workspace service on the test app. Add focused assertions for:
 
@@ -100,7 +100,7 @@ In `tests/meerkat/test_customizations.py`, install a fake workspace manager and 
 5. DELETE a missing skill returns 404.
 6. Empty `description` ZIP returns 422.
 
-- [ ] **Step 2: Run the customizations tests**
+- [x] **Step 2: Run the customizations tests**
 
 Run:
 
@@ -110,7 +110,7 @@ Run:
 
 Expected: the new tests FAIL because customizations still use the ZIP-store status cache.
 
-- [ ] **Step 3: Implement the workspace projection**
+- [x] **Step 3: Implement the workspace projection**
 
 In `customizations.py`:
 
@@ -121,7 +121,7 @@ In `customizations.py`:
 5. On DELETE, under `_customization_lock` check the name, return 404 if absent, then remove.
 6. Do not rename routes or change response models.
 
-- [ ] **Step 4: Run the customizations tests**
+- [x] **Step 4: Run the customizations tests**
 
 Repeat:
 
@@ -140,11 +140,11 @@ Expected: PASS.
 **Interfaces:**
 - Produces: `mount_runtime()` handles MCP mounting only.
 
-- [ ] **Step 1: Update runtime tests**
+- [x] **Step 1: Update runtime tests**
 
 Delete assertions and fixtures that expect `mount_skills()` or skill ZIP installation. Keep all MCP mount and error-propagation tests.
 
-- [ ] **Step 2: Run the focused runtime tests**
+- [x] **Step 2: Run the focused runtime tests**
 
 Run:
 
@@ -154,11 +154,11 @@ Run:
 
 Expected: FAIL while `mount_skills()` still exists.
 
-- [ ] **Step 3: Remove the obsolete mounting path**
+- [x] **Step 3: Remove the obsolete mounting path**
 
 Delete `mount_skills()`, `_skill_stream()`, the `mount_runtime()` skill call, and now-unused imports. Keep MCP mounting and A2A / Thread call sites unchanged.
 
-- [ ] **Step 4: Run the focused runtime tests**
+- [x] **Step 4: Run the focused runtime tests**
 
 Repeat:
 
@@ -178,7 +178,7 @@ Expected: PASS.
 **Interfaces:**
 - Consumes: all changes from Tasks 1-3.
 
-- [ ] **Step 1: Run the Meerkat regression suite**
+- [x] **Step 1: Run the Meerkat regression suite**
 
 Run:
 
@@ -188,13 +188,13 @@ Run:
 
 Expected: exit code 0.
 
-- [ ] **Step 2: Run frontend build and fallback check**
+- [x] **Step 2: Run frontend build and fallback check**
 
 Run `npm run build` and the Node fallback command from Task 1.
 
 Expected: both commands exit 0.
 
-- [ ] **Step 3: Deploy and validate online**
+- [x] **Step 3: Deploy and validate online**
 
 Validate:
 
@@ -204,10 +204,21 @@ Validate:
 4. Second upload with the same name returns 409 and does not create `name (1)`.
 5. DELETE an existing skill removes it from both views.
 
-- [ ] **Step 4: Commit the fixes**
+- [x] **Step 4: Commit the fixes**
 
 Commit with the GitHub issue reference:
 
 ```text
-fix(meerkat): restore console input and unify portal skills (#<issue-number>)
+fix(meerkat): restore console input and unify portal skills (#1)
 ```
+
+## 执行结果
+
+- 设计定稿：`fc4f4a1d`
+- Console 输入修复：`5b37d7ab fix(web-ui): add secure-context-safe id helper (#1)`
+- Skill workspace 投影：`26b4ae73 fix(meerkat): project customizations skills into workspace (#1)`
+- 移除旧 skill 挂载：`ce4b4667 refactor(meerkat): remove obsolete skill mounting (#1)`
+- 契约测试对齐：`308559be test(meerkat): align contract suite with workspace skills (#1)`
+- 后续全量回归：`pytest tests/meerkat -q` → `143 passed, 1 warning`
+- 前端 build：通过；仅既有 chunk 体积警告。
+- 线上验收：Console 内网 HTTP 发送恢复；Portal Skill 与 Console 同源；A2A 匿名调试已另行交付。

@@ -46,6 +46,8 @@ docs/meerkat/
 | v2.0.13 | R1：design-agent 接口对齐 | 已完成 |
 | v2.0.13 | R2：统一接入 Portal | 已完成 |
 | v2.0.14 | R1：上游升级兼容 | 已完成 |
-| v2.0.14 | R1：Portal 兼容优化1 | 进行中 |
+| v2.0.14 | R1：Portal 兼容优化1 | 已完成 |
+| v2.0.14 | R1：Portal 兼容优化2 | 已完成 |
 | v2.0.14 | R1：Portal A2A 匿名免鉴权调试 | 已完成 |
+| v2.0.14 | R1：Console 输入框发送失败 | 已完成 |
 | v2.0.14 | R1：多 Agent 部署与 Redis 隔离 | 已完成 |
