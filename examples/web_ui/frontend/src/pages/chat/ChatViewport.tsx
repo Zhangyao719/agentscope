@@ -95,6 +95,7 @@ const REALTIME_EXCLUDED_ENUM_VALUES: Record<string, unknown[]> = {
 };
 
 interface ChatViewportProps {
+	onBackToLatest: () => void;
 	/**
 	 * The agent that owns the session being viewed. May be the
 	 * user-facing leader agent or — when drilled into a team member
@@ -209,7 +210,12 @@ function closePanelInLayout(layout: PanelKey[][], key: PanelKey): PanelKey[][] {
  *   session is selected yet.
  * @returns The right-side main JSX of the chat page.
  */
-export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatViewportProps) {
+export function ChatViewport({
+	agentId,
+	sessionId,
+	onSessionsChanged,
+	onBackToLatest,
+}: ChatViewportProps) {
 	const { t } = useTranslation();
 	const { sessions, refetch: refetchSessions, update: updateSession } = useSessions(agentId);
 	const view = sessions.find((v) => v.session.id === sessionId) ?? null;
@@ -354,6 +360,7 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 	const {
 		msgs,
 		loading: messagesLoading,
+		hasEarlierMessages,
 		streamConnected,
 		phase,
 		activeReplyId,
@@ -374,6 +381,7 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 		subagentHitl,
 		interrupt,
 	} = useMessages(agentId, sessionId, {
+		onSendAccepted: onBackToLatest,
 		sessionName: view?.session.config.name,
 		onTeamUpdated: handleTeamUpdated,
 		onStateUpdated: handleStateUpdated,
@@ -395,9 +403,12 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 		mcps,
 		loading: mcpsLoading,
 		refreshing: mcpsRefreshing,
+		mcpError,
+		refetch: refetchMcps,
 		addMcps,
 		addMcpsFromLibrary,
 		removeMcp,
+		setMcpEnabled,
 		setMcpToolEnabled,
 		skills,
 		skillsLoading,
@@ -575,9 +586,12 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 						mcps={mcps}
 						loading={mcpsLoading}
 						refreshing={mcpsRefreshing}
+						error={mcpError}
+						onRetry={refetchMcps}
 						onAdd={addMcps}
 						onAddFromLibrary={addMcpsFromLibrary}
 						onRemove={removeMcp}
+						onSetEnabled={setMcpEnabled}
 						onSetToolEnabled={setMcpToolEnabled}
 					/>
 				),
@@ -665,9 +679,12 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 			mcps,
 			mcpsLoading,
 			mcpsRefreshing,
+			mcpError,
+			refetchMcps,
 			addMcps,
 			addMcpsFromLibrary,
 			removeMcp,
+			setMcpEnabled,
 			setMcpToolEnabled,
 			skills,
 			skillsLoading,
@@ -1286,6 +1303,7 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 								<ChatContent
 									className={'max-w-[var(--chat-content-w)] w-full'}
 									msgs={msgs}
+									hasEarlierMessages={hasEarlierMessages}
 									loading={messagesLoading}
 									agentId={agentId}
 									sessionId={sessionId}
@@ -1300,6 +1318,7 @@ export function ChatViewport({ agentId, sessionId, onSessionsChanged }: ChatView
 									queueReorderDisabled={queueReorderDisabled}
 									disabled={selectedModel === null || voiceBusy}
 									onSend={send}
+									onBackToLatest={onBackToLatest}
 									onUserConfirm={onUserConfirm}
 									onClientExternalToolResult={onClientExternalToolResult}
 									onExternalExecutionResult={onExternalExecutionResult}
